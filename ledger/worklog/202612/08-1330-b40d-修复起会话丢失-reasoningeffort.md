@@ -1,7 +1,7 @@
 # 20261208-1330-b40d-修复起会话丢失-reasoningeffort: 修复起会话丢失 reasoningEffort
 
 - **Tags**: 会话模型, 推理强度, 宿主接口
-- **Status**: doing · 2026-12-08 13:58:44 · @GuoJia-Agent · 8d557c6d-7c93-43ac-8c73-5d623e82e1c6
+- **Status**: doing · 2026-12-08 14:02:37 · @GuoJia-Agent · 8d557c6d-7c93-43ac-8c73-5d623e82e1c6
 - **Created**: 2026-12-08 13:30:15 · @GuoJia-Agent · 8d557c6d-7c93-43ac-8c73-5d623e82e1c6
 
 <!-- Header lines are maintained by the script, fixed order: Tags → Status → Created → Sealed.
@@ -134,7 +134,7 @@ function resolveRoute(defaultModel: AgentDefaultModelLike | undefined): AgentRou
 
 ## Conclusion
 
-确认是插件 bug（根因唯一、已在 0.2.2-rc.5 源码逐条坐实），定稿方案已按三轮交叉验证修正 5 处硬问题（返回类型、读面派生、空串口径、副作用告知、自检设计）。**代码已实施**：`session.service.ts` 把 `currentSelection()` 的 `reasoningEffort` 随 provider/model 一起透传进 `agentOptions`，空串/非字符串按缺省丢弃；新增 `verify-session-route.mjs` 自检（9 条断言全过）并挂进 verify；`dsh-session-handoff.md` 按 rc.5 复核更新；`npm run verify`（build + typecheck + 3 个自检脚本）与 `koc-codelint` 全过；dist 已重建。发布前又做了一轮独立代码复核，校正了文档坐标（`SessionCreateRequest` → `types.d.ts:266`、`inject` → `runtime-types.d.ts:237`、`deepseek-flash` 默认值补 `dsh-llm-deepseek/src/model-info.ts:89-99`）、源码头注口径，并补上 `defaultModel === undefined` 分支的自检（现 9 条全过）。**已发版**：commit `82e5970`、push main、tag `plugin-v0.2.9`（远端已确认）；skill 未改。`koc-codelint` 与 `npm run verify` 在 bump 后重跑全过。真机复现验证用户本机无该模型，未做。
+确认是插件 bug（根因唯一、已在 0.2.2-rc.5 源码逐条坐实），定稿方案已按三轮交叉验证修正 5 处硬问题（返回类型、读面派生、空串口径、副作用告知、自检设计）。**代码已实施**：`session.service.ts` 把 `currentSelection()` 的 `reasoningEffort` 随 provider/model 一起透传进 `agentOptions`，空串/非字符串按缺省丢弃；新增 `verify-session-route.mjs` 自检（9 条断言全过）并挂进 verify；`dsh-session-handoff.md` 按 rc.5 复核更新；`npm run verify`（build + typecheck + 3 个自检脚本）与 `koc-codelint` 全过；dist 已重建。发布前又做了一轮独立代码复核，校正了文档坐标（`SessionCreateRequest` → `types.d.ts:266`、`inject` → `runtime-types.d.ts:237`、`deepseek-flash` 默认值补 `dsh-llm-deepseek/src/model-info.ts:89-99`）、源码头注口径，并补上 `defaultModel === undefined` 分支的自检（现 9 条全过）。**已发版**：commit `82e5970`、push main、tag `plugin-v0.2.9`（远端已确认）；skill 未改。`koc-codelint` 与 `npm run verify` 在 bump 后重跑全过。真机复现验证用户本机无该模型，未做。收尾阶段按 `koc-code-docwriter` 规范补 `docs/architecture/overview.md` 的模型路由单一收口不变量与 `docs/README.md` 索引说明，并用 `changelog` 记三篇文档的更新日志，`docwriter check` 通过（仅历史 worklog 的旧路径 WARN）。文档与代码全部交付，任务结案。
 
 ## Execution Log
 
@@ -144,3 +144,4 @@ function resolveRoute(defaultModel: AgentDefaultModelLike | undefined): AgentRou
 - 2026-12-08 13:39:14 · log · @GuoJia-Agent · 8d557c6d-7c93-43ac-8c73-5d623e82e1c6 · worklog 补「人话版因果链与副作用边界」：解释丢字段→适配器默认 high 的六步过程，澄清副作用=坏配置不再被掩盖（非新 bug）
 - 2026-12-08 13:50:00 · log · @GuoJia-Agent · 8d557c6d-7c93-43ac-8c73-5d623e82e1c6 · 已实施：session.service.ts 透传 reasoningEffort + 新增 verify-session-route.mjs（9 条 PASS）+ 文档按 rc.5 同步；verify 与 codelint 全过，未 commit/tag
 - 2026-12-08 13:58:44 · log · @GuoJia-Agent · 8d557c6d-7c93-43ac-8c73-5d623e82e1c6 · 已发版：commit 82e5970、push main、tag plugin-v0.2.9 已推远端；发布前复核并校正文档坐标与自检分支，bump 后 verify/codelint 全过
+- 2026-12-08 14:02:37 · log · @GuoJia-Agent · 8d557c6d-7c93-43ac-8c73-5d623e82e1c6 · 收尾：docs 三篇按 docwriter 规范补更新日志与索引说明，check 通过；代码/文档/发版全部完成，准备结案
