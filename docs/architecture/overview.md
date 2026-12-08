@@ -91,7 +91,7 @@ key 每个动作独立：结案两种模式共用 `close:<任务号>`（同一�
 11. **dist 入仓**：git 直装不跑构建脚本，推送前必须 build（含 typecheck）。
 12. **明暗主题只认宿主**：`body[data-ds-dark-theme]`，禁用 `prefers-color-scheme`。
 13. **路由自持鉴权**：宿主 webServer 无 server-wide auth（默认回环绑定）；若部署暴露非回环地址，闸门必须由插件路由方自持。
-14. **起会话只有一条链路**：`host/services/session.service.ts` 的 `createSession()` 是唯一实现；「继续」与「完成」只差 `policy` 一个字段。页面里出现 `sessions.create` / `agents.create` 即违规。
+14. **起会话只有一条链路**：`host/services/session.service.ts` 的 `createSession()` 是唯一实现；「继续」与「完成」只差 `policy` 一个字段。模型路由解析也只有该文件的 `resolveRoute()` 一处，必须把宿主 `currentSelection()` 的 `reasoningEffort` 随 provider/model 一起带进 `agentOptions`（漏传会让适配器补自己的默认）。页面里出现 `sessions.create` / `agents.create` 即违规。
 15. **会话作业的状态在宿主**：`host/services/session-job.store.ts` 是核心 `TaskStreamSource` 的本仓实现、唯一真源；宿主 `serveTaskStream`（SSE 三流）+ `serveTaskSubmit`（POST）对外，客户端 `connectTaskCenter` / `mountTaskUI` 接线。页面只渲染记录、注册按钮 handler 与终态收尾，**不判终态、不设超时兜底、不做本地判重**。
 16. **作业寿命 = 执行者寿命**：作业记录只在宿主进程内存里，宿主重启即消失（会话必然已断）。不落盘、不做跨重启恢复 —— 落盘等于要求「恢复一个已经死掉的会话」。
 17. **归档在服务端终态漏斗**：宿主 `workspaceRegistry.archiveSession(sessionId, {stopActivity:true})` 由入口注入 `session-job.store.ts` 的 `settle()`，done / failed / 超时一律归档（失败也归档留给用户查看），没有 sessionId 的直接结案作业自然跳过；客户端 `onSettled` 只刷新看板、不订阅归档、不分成败。归档失败只 warn，不改作业结论。签名见 [dependencies/dsh-workspace-registry.md](../dependencies/dsh-workspace-registry.md)。
@@ -113,3 +113,4 @@ key 每个动作独立：结案两种模式共用 `close:<任务号>`（同一�
 - 2026-11-25 22:49:31：三档超时翻倍：git 60 秒、锁等待 120 秒、宿主 240 秒
 - 2026-11-25 23:14:33：历史行删除统一按任务号定位，去掉行号与指纹
 - 2026-11-25 23:49:25：认领纳入统一写命令执行体，删除旧的 NDJSON 同步链路
+- 2026-12-08 22:02:18：补模型路由单一收口不变量：reasoningEffort 必须随 provider/model 透传

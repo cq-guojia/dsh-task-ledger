@@ -87,4 +87,4 @@ cd /tmp && npm pack @deepseek-ai/dsh-api-session-controller@<版本> @deepseek-a
 
 - 2026-11-07 23:03:03：按 koc-code-docwriter 槽位迁移，剔除过程稿并统一标题头
 - 2026-11-12 08:54:50：结论改为两条起会话链路；删过时模板正文，改为 prompts.ts 唯一真源指针
-- 2026-12-08：host 侧按 0.2.2-rc.5 源码复核；补 `currentSelection()` 的 `reasoningEffort` 透传契约与会话内改强度的校验链路；「三条硬事实」扩为四条；修正 issue #7（`resolveRoute` 漏传导致会话恒为 high）
+- 2026-12-08 22:02:18：host 侧按 0.2.2-rc.5 复核：补 reasoningEffort 透传契约与会话内改强度链路，三条硬事实扩为四条，记录 issue #7 修复
