@@ -1,7 +1,7 @@
 # 20261208-1330-b40d-修复起会话丢失-reasoningeffort: 修复起会话丢失 reasoningEffort
 
 - **Tags**: 会话模型, 推理强度, 宿主接口
-- **Status**: doing · 2026-12-08 13:31:23 · @GuoJia-Agent · 8d557c6d-7c93-43ac-8c73-5d623e82e1c6
+- **Status**: doing · 2026-12-08 13:39:14 · @GuoJia-Agent · 8d557c6d-7c93-43ac-8c73-5d623e82e1c6
 - **Created**: 2026-12-08 13:30:15 · @GuoJia-Agent · 8d557c6d-7c93-43ac-8c73-5d623e82e1c6
 
 <!-- Header lines are maintained by the script, fixed order: Tags → Status → Created → Sealed.
@@ -113,6 +113,26 @@ function resolveRoute(defaultModel: AgentDefaultModelLike | undefined): AgentRou
 - 断言：`kind === "started"`；`provider`/`model` 原样；有 effort 时值原样（如 `max`）；effort 缺省 / 空串 / 非字符串时 `Object.hasOwn(agentOptions, "reasoningEffort") === false`；缺 provider/model 与 `currentSelection()` 抛错时 `assert.rejects(/没有可用的默认模型/)`。
 - 顺序：必须排在 `npm run build` 之后（dist 入库，排在 build 前会拿旧产物假绿）。
 
+### 五、人话版因果链与「副作用」边界（2026-12-08 补充）
+
+因果链：
+
+1. 宿主把「这次用哪个模型、多大推理强度」记成一张三栏的单子：`provider` / `model` / `reasoningEffort`。用户在 `agent-default-model` 里配的 `max` 就在第三栏。
+2. 宿主自己开会话（CLI、子代理、API 会话）时，把三栏原样交给新 agent。
+3. 台账插件开会话时也填这张单子，但代码里把单子画成了**两栏**（`:79`、`:98` 的手写接口），`resolveRoute()` 又手工抄写，只抄了前两栏，第三栏 `reasoningEffort` 在抄写这一步丢了。
+4. 新会话没有历史记录，第一步就照 `agentOptions` 这张两栏单子去请求 —— 第三栏是空的。
+5. 宿主的规则是「第三栏空 = 调用方没指定」⇒ 让模型适配器填默认值；`deepseek-flash` 的默认值恰好是 `high`，请求头同时标记 `adapterDefaults.reasoningEffort: true`（意思是「这个强度是适配器替你定的」）。
+6. 后续每一步都会把这种「适配器给的」强度抹掉再补一次默认，所以**每一步都是 high**，不可能自己变成 max。命令行和子代理没经过第 3 步的手工抄写，所以是 max。
+
+「副作用」的准确含义：
+
+- 不是「修完会冒出一个新 bug」，而是「修完后，一份坏配置不再被我们的丢字段行为掩盖」。
+- 坏配置指：`agent-default-model` 里填的 effort 与当前模型**不兼容**（例如换过模型后残留，或手工改配置文件；UI 里选模型时会用 `llm.resolveCallConfig` 预校验，正常选不出来）。修复后，第一轮模型请求会抛 `UNSUPPORTED_REASONING_EFFORT` —— 这与宿主 CLI 会话的行为一致，不是插件特有的。
+- 用户看到的表现：「继续」= 先弹「继续已开始」，进会话才看到首轮报错；「交给 Agent 结案」= 错误被 agent driver 吞掉并回到 idle，插件按「会话跑完了但台账还在办」判成 `failed: still-open`，toast 只显示「失败：still-open」，真因被盖住；若失败快于 100ms 轮询，还会误报「会话没有起跑（唤醒未生效）」。
+- 这个**失败归因错误是既有的**：任何一轮报错（网络、模型错误都算）都会这样，不是这次改动引入的。本次改动只是让「effort 配错」也走进这个既有表现。
+- 方案里对空串 / 非字符串 effort 一律丢弃，正是为了避免最常见的坏值（空串）把会话挡掉；这部分行为与宿主不同，是有意的防御。
+- 处理：本次不改失败归因，避免扩大改动面；若要改需单独立项，方向是让结案作业从会话的 error 事件拿真实失败原因，而不是靠「跑完再看台账」推断。
+
 ## Conclusion
 
 确认是插件 bug（根因唯一、已在 0.2.2-rc.5 源码逐条坐实），定稿方案已按三轮交叉验证修正 5 处硬问题（返回类型、读面派生、空串口径、副作用告知、自检设计）。**代码尚未实施**，等用户确认；实施后需 build 并提交 dist、同步 `dsh-session-handoff.md`，并按 issue 复现在真机验证请求头。
@@ -122,3 +142,4 @@ function resolveRoute(defaultModel: AgentDefaultModelLike | undefined): AgentRou
 <!-- Maintained by the script: appended by new / claim / set / release / log / close. Do not edit.
      Backfill with: progress log --id <id> --note "...". -->
 - 2026-12-08 13:31:23 · log · @GuoJia-Agent · 8d557c6d-7c93-43ac-8c73-5d623e82e1c6 · 三方交叉验证确认 bug（resolveRoute 丢 reasoningEffort，0.2.2-rc.5 已坐实）；定稿方案修正 5 处硬问题，未实施
+- 2026-12-08 13:39:14 · log · @GuoJia-Agent · 8d557c6d-7c93-43ac-8c73-5d623e82e1c6 · worklog 补「人话版因果链与副作用边界」：解释丢字段→适配器默认 high 的六步过程，澄清副作用=坏配置不再被掩盖（非新 bug）
