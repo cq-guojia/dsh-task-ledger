@@ -5,12 +5,13 @@
  *  · `resume`：起会话，把只读汇报提示词注入，立刻返回（用户被带到会话里干活）。
  *  · `close` ：起会话 + 向任务中心登记一条作业 + 等它跑完 + **以台账为准**结算。
  *
- * 起会话的五步只写在这里（2026-11-03 核实的三条硬约束，缺一条就是「会话建了但没法干活」）：
+ * 起会话的硬约束只写在这里（2026-11-03 核实三条，2026-12-08 补第四条；缺一条就会出问题）：
  *  1. `setup` 里必须 `agentPresets.mount()` —— 不挂 preset 的 agent 落到空的全局层，fs / bash 全无；
  *  2. `agentOptions.provider/model` 必须成对显式给 —— 缺省**不等于**走宿主默认；
- *  3. 建完必须 `attachSession(sessionId)` —— 只设 `meta.cwd` 不会把会话归进工作区。
+ *  3. 建完必须 `attachSession(sessionId)` —— 只设 `meta.cwd` 不会把会话归进工作区；
+ *  4. `reasoningEffort` 有值才带（宿主 0.2.2-rc.5 核实）—— 漏传 ≠ 走宿主默认，适配器会补自己的默认。
  *
- * 「跑完了」用宿主官方信号：`agent.whenIdle()`（`@deepseek-ai/dsh-agent@0.2.2-rc.3`
+ * 「跑完了」用宿主官方信号：`agent.whenIdle()`（`@deepseek-ai/dsh-agent@0.2.2-rc.5`
  * `lib/types/runtime-types.d.ts:192`「当前整段活动到达静止后兑现」）。**不订阅、不轮询、不设兜底定时器**。
  *
  * 判据的分工必须分清：
@@ -71,12 +72,27 @@ interface AgentHandleLike {
 	dispose(): Promise<void>;
 }
 
+/**
+ * 宿主 `AgentOptions` 中本插件实际使用的字段（`dsh-agent@0.2.2-rc.5`
+ * `lib/types/runtime-types.d.ts:27-36`）：本插件要求 provider/model 成对给出；effort 缺省 = 走适配器默认。
+ * `maxTokens` 刻意不用（宿主默认模型服务也不暴露）。
+ */
+interface AgentRoute {
+	readonly provider: string;
+	readonly model: string;
+	/** 空串 / 非字符串按缺省处理，不透传（详见 `resolveRoute`）。 */
+	readonly reasoningEffort?: string;
+}
+
+/** 读面从写面派生：宿主返回值一律视为未校验，所以字段类型是 `unknown`。 */
+type SelectionLike = { readonly [K in keyof AgentRoute]?: unknown } | undefined;
+
 /** 宿主 `ctx.get('agents')` 的最小面。 */
 export interface AgentsLike {
 	create(options: {
 		readonly sessionId: string;
 		readonly meta: { readonly cwd: string; readonly agentPreset?: string };
-		readonly agentOptions: { readonly provider: string; readonly model: string };
+		readonly agentOptions: AgentRoute;
 		readonly setup?: (agentCtx: unknown) => Promise<void>;
 	}): Promise<AgentHandleLike>;
 }
@@ -95,7 +111,7 @@ export interface AgentPresetsLike {
 
 /** 宿主 `ctx.get('agentDefaultModel')` 的最小面。 */
 export interface AgentDefaultModelLike {
-	currentSelection(): { readonly provider?: unknown; readonly model?: unknown } | undefined;
+	currentSelection(): SelectionLike;
 }
 
 export interface SessionDeps {
@@ -181,20 +197,25 @@ function messageOf(prompt: string, source: string): UserMessageLike {
 	};
 }
 
-/** 模型必须成对给：宿主缺省不填 `{{model}}` 会让 deployment persona 取不到值直接报错。 */
-function resolveRoute(
-	defaultModel: AgentDefaultModelLike | undefined,
-): { provider: string; model: string } | undefined {
+/** 模型必须成对给（宿主缺省不填 `{{model}}` 会让 deployment persona 报错）；effort 有值才带，缺省 = 适配器默认。 */
+function resolveRoute(defaultModel: AgentDefaultModelLike | undefined): AgentRoute | undefined {
 	if (defaultModel === undefined) return undefined;
 	try {
-		const route = defaultModel.currentSelection();
+		const selection = defaultModel.currentSelection();
 		if (
-			typeof route?.provider === "string" &&
-			route.provider !== "" &&
-			typeof route.model === "string" &&
-			route.model !== ""
+			typeof selection?.provider !== "string" ||
+			selection.provider === "" ||
+			typeof selection.model !== "string" ||
+			selection.model === ""
 		)
-			return { provider: route.provider, model: route.model };
+			return undefined;
+		const effort = selection.reasoningEffort;
+		return {
+			provider: selection.provider,
+			model: selection.model,
+			// 宿主约定：不带 effort = 适配器默认；空串 / 非字符串按缺省处理，不编造取值
+			...(typeof effort === "string" && effort !== "" ? { reasoningEffort: effort } : {}),
+		};
 	} catch {
 		/* 宿主服务未挂载时读属性会抛：按"没有默认模型"处理，由调用方报人话 */
 	}

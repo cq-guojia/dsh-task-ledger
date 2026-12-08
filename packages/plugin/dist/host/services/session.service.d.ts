@@ -30,6 +30,21 @@ interface AgentHandleLike {
     readonly agent: AgentLike;
     dispose(): Promise<void>;
 }
+/**
+ * 宿主 `AgentOptions` 中本插件实际使用的字段（`dsh-agent@0.2.2-rc.5`
+ * `lib/types/runtime-types.d.ts:27-36`）：本插件要求 provider/model 成对给出；effort 缺省 = 走适配器默认。
+ * `maxTokens` 刻意不用（宿主默认模型服务也不暴露）。
+ */
+interface AgentRoute {
+    readonly provider: string;
+    readonly model: string;
+    /** 空串 / 非字符串按缺省处理，不透传（详见 `resolveRoute`）。 */
+    readonly reasoningEffort?: string;
+}
+/** 读面从写面派生：宿主返回值一律视为未校验，所以字段类型是 `unknown`。 */
+type SelectionLike = {
+    readonly [K in keyof AgentRoute]?: unknown;
+} | undefined;
 /** 宿主 `ctx.get('agents')` 的最小面。 */
 export interface AgentsLike {
     create(options: {
@@ -38,10 +53,7 @@ export interface AgentsLike {
             readonly cwd: string;
             readonly agentPreset?: string;
         };
-        readonly agentOptions: {
-            readonly provider: string;
-            readonly model: string;
-        };
+        readonly agentOptions: AgentRoute;
         readonly setup?: (agentCtx: unknown) => Promise<void>;
     }): Promise<AgentHandleLike>;
 }
@@ -59,10 +71,7 @@ export interface AgentPresetsLike {
 }
 /** 宿主 `ctx.get('agentDefaultModel')` 的最小面。 */
 export interface AgentDefaultModelLike {
-    currentSelection(): {
-        readonly provider?: unknown;
-        readonly model?: unknown;
-    } | undefined;
+    currentSelection(): SelectionLike;
 }
 export interface SessionDeps {
     readonly registry: {
