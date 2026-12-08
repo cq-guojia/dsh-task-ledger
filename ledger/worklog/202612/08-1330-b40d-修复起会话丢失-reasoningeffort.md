@@ -1,7 +1,7 @@
 # 20261208-1330-b40d-修复起会话丢失-reasoningeffort: 修复起会话丢失 reasoningEffort
 
 - **Tags**: 会话模型, 推理强度, 宿主接口
-- **Status**: doing · 2026-12-08 13:39:14 · @GuoJia-Agent · 8d557c6d-7c93-43ac-8c73-5d623e82e1c6
+- **Status**: doing · 2026-12-08 13:50:00 · @GuoJia-Agent · 8d557c6d-7c93-43ac-8c73-5d623e82e1c6
 - **Created**: 2026-12-08 13:30:15 · @GuoJia-Agent · 8d557c6d-7c93-43ac-8c73-5d623e82e1c6
 
 <!-- Header lines are maintained by the script, fixed order: Tags → Status → Created → Sealed.
@@ -19,16 +19,14 @@ Issue：https://github.com/cq-guojia/dsh-task-ledger/issues/7 —— 台账「�
 
 ## To Do
 
-- 等用户拍板定稿方案（未获授权前不动代码）。
-- 实施：`packages/plugin/src/host/services/session.service.ts` 四处（`:79`、`:98`、`:185-202`、`:10`/`:184` 注释）→ `npm run build` 出 dist → 新增 `scripts/verify-session-route.mjs` 并挂进 `package.json` 的 verify 链 → 跑 `npm run verify` + `koc-codelint`。
-- 同步 `docs/dependencies/dsh-session-handoff.md`：`:6` 适用版本、`:8` 复核日期、`:39`、`:44`（去掉 UNVERIFIED）、`:63-69`（三条硬事实 → 四条）、`:71-79`（复核命令）、更新日志。
-- 真机复现验证（宿主 0.2.2-rc.5）：默认模型配 `max`，从台账点「继续」，看首个请求头。
+- 已完成（2026-12-08，用户明确说「那就改吧」）：按定稿方案改源码四处、新增自检脚本并挂进 verify、按 rc.5 更新 `dsh-session-handoff.md`、`npm run verify` 全过、`koc-codelint` 全过，dist 已随 build 重建。
+- 待用户/后续：真机复现验证（宿主 0.2.2-rc.5）：默认模型配 `max`，从台账点「继续」，看首个请求头；确认后再 commit（未获授权不提交）。
 - 发版：只升 `plugin-v0.2.9`（未动 skill，不动 `skill-v*`），需用户明确说「发版」。
 - 另一个既有缺陷（本次不做，建议单独立项）：首轮模型请求失败时，结案作业会被折成 `failed: still-open`（toast 显示「失败：still-open」，不是真因），「继续」路径还会先弹「继续已开始」。任何 turn 报错都这样，非本次引入，但会把 effort 配置错误的真相盖住。
 
 ## Next
 
-- 把定稿方案交用户确认；确认后从 `packages/plugin/src/host/services/session.service.ts:185`（`resolveRoute` 返回类型与字段收口）落笔，再改 `:79`、`:98` 两处接口声明。
+- 向用户交付「改前/改后」证据（`resolveRoute` 的 dist diff + verify-session-route 9 条 PASS）；等真机验证确认；拿到明确指令才 commit（commit 前 dist 已在本次 build 中更新）。
 
 ## Process
 
@@ -135,7 +133,7 @@ function resolveRoute(defaultModel: AgentDefaultModelLike | undefined): AgentRou
 
 ## Conclusion
 
-确认是插件 bug（根因唯一、已在 0.2.2-rc.5 源码逐条坐实），定稿方案已按三轮交叉验证修正 5 处硬问题（返回类型、读面派生、空串口径、副作用告知、自检设计）。**代码尚未实施**，等用户确认；实施后需 build 并提交 dist、同步 `dsh-session-handoff.md`，并按 issue 复现在真机验证请求头。
+确认是插件 bug（根因唯一、已在 0.2.2-rc.5 源码逐条坐实），定稿方案已按三轮交叉验证修正 5 处硬问题（返回类型、读面派生、空串口径、副作用告知、自检设计）。**代码已实施**：`session.service.ts` 把 `currentSelection()` 的 `reasoningEffort` 随 provider/model 一起透传进 `agentOptions`，空串/非字符串按缺省丢弃；新增 `verify-session-route.mjs` 自检（9 条断言全过）并挂进 verify；`dsh-session-handoff.md` 按 rc.5 复核更新；`npm run verify`（build + typecheck + 3 个自检脚本）与 `koc-codelint` 全过；dist 已重建。**未 commit、未打 tag**，真机复现验证待用户做。
 
 ## Execution Log
 
@@ -143,3 +141,4 @@ function resolveRoute(defaultModel: AgentDefaultModelLike | undefined): AgentRou
      Backfill with: progress log --id <id> --note "...". -->
 - 2026-12-08 13:31:23 · log · @GuoJia-Agent · 8d557c6d-7c93-43ac-8c73-5d623e82e1c6 · 三方交叉验证确认 bug（resolveRoute 丢 reasoningEffort，0.2.2-rc.5 已坐实）；定稿方案修正 5 处硬问题，未实施
 - 2026-12-08 13:39:14 · log · @GuoJia-Agent · 8d557c6d-7c93-43ac-8c73-5d623e82e1c6 · worklog 补「人话版因果链与副作用边界」：解释丢字段→适配器默认 high 的六步过程，澄清副作用=坏配置不再被掩盖（非新 bug）
+- 2026-12-08 13:50:00 · log · @GuoJia-Agent · 8d557c6d-7c93-43ac-8c73-5d623e82e1c6 · 已实施：session.service.ts 透传 reasoningEffort + 新增 verify-session-route.mjs（9 条 PASS）+ 文档按 rc.5 同步；verify 与 codelint 全过，未 commit/tag
