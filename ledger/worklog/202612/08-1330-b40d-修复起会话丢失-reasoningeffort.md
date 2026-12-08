@@ -1,7 +1,7 @@
 # 20261208-1330-b40d-修复起会话丢失-reasoningeffort: 修复起会话丢失 reasoningEffort
 
 - **Tags**: 会话模型, 推理强度, 宿主接口
-- **Status**: doing · 2026-12-08 13:50:00 · @GuoJia-Agent · 8d557c6d-7c93-43ac-8c73-5d623e82e1c6
+- **Status**: doing · 2026-12-08 13:58:44 · @GuoJia-Agent · 8d557c6d-7c93-43ac-8c73-5d623e82e1c6
 - **Created**: 2026-12-08 13:30:15 · @GuoJia-Agent · 8d557c6d-7c93-43ac-8c73-5d623e82e1c6
 
 <!-- Header lines are maintained by the script, fixed order: Tags → Status → Created → Sealed.
@@ -20,7 +20,8 @@ Issue：https://github.com/cq-guojia/dsh-task-ledger/issues/7 —— 台账「�
 ## To Do
 
 - 已完成（2026-12-08，用户明确说「那就改吧」）：按定稿方案改源码四处、新增自检脚本并挂进 verify、按 rc.5 更新 `dsh-session-handoff.md`、`npm run verify` 全过、`koc-codelint` 全过，dist 已随 build 重建。
-- 待用户/后续：真机复现验证（宿主 0.2.2-rc.5）：默认模型配 `max`，从台账点「继续」，看首个请求头；确认后再 commit（未获授权不提交）。
+- 已发版（2026-12-08）：commit `82e5970`、push `main`、tag `plugin-v0.2.9` 已推远端；版本与 `dist/client.js` 构建戳一致为 0.2.9；未动 `skill-v*`。
+- 待用户：真机复现验证（宿主 0.2.2-rc.5）：默认模型配 `max`，从台账点「继续」，看首个请求头是否为 `max` 且不再有 `adapterDefaults.reasoningEffort: true`。用户已说明本机无该模型，无法代验。
 - 发版：只升 `plugin-v0.2.9`（未动 skill，不动 `skill-v*`），需用户明确说「发版」。
 - 另一个既有缺陷（本次不做，建议单独立项）：首轮模型请求失败时，结案作业会被折成 `failed: still-open`（toast 显示「失败：still-open」，不是真因），「继续」路径还会先弹「继续已开始」。任何 turn 报错都这样，非本次引入，但会把 effort 配置错误的真相盖住。
 
@@ -133,7 +134,7 @@ function resolveRoute(defaultModel: AgentDefaultModelLike | undefined): AgentRou
 
 ## Conclusion
 
-确认是插件 bug（根因唯一、已在 0.2.2-rc.5 源码逐条坐实），定稿方案已按三轮交叉验证修正 5 处硬问题（返回类型、读面派生、空串口径、副作用告知、自检设计）。**代码已实施**：`session.service.ts` 把 `currentSelection()` 的 `reasoningEffort` 随 provider/model 一起透传进 `agentOptions`，空串/非字符串按缺省丢弃；新增 `verify-session-route.mjs` 自检（9 条断言全过）并挂进 verify；`dsh-session-handoff.md` 按 rc.5 复核更新；`npm run verify`（build + typecheck + 3 个自检脚本）与 `koc-codelint` 全过；dist 已重建。**未 commit、未打 tag**，真机复现验证待用户做。
+确认是插件 bug（根因唯一、已在 0.2.2-rc.5 源码逐条坐实），定稿方案已按三轮交叉验证修正 5 处硬问题（返回类型、读面派生、空串口径、副作用告知、自检设计）。**代码已实施**：`session.service.ts` 把 `currentSelection()` 的 `reasoningEffort` 随 provider/model 一起透传进 `agentOptions`，空串/非字符串按缺省丢弃；新增 `verify-session-route.mjs` 自检（9 条断言全过）并挂进 verify；`dsh-session-handoff.md` 按 rc.5 复核更新；`npm run verify`（build + typecheck + 3 个自检脚本）与 `koc-codelint` 全过；dist 已重建。发布前又做了一轮独立代码复核，校正了文档坐标（`SessionCreateRequest` → `types.d.ts:266`、`inject` → `runtime-types.d.ts:237`、`deepseek-flash` 默认值补 `dsh-llm-deepseek/src/model-info.ts:89-99`）、源码头注口径，并补上 `defaultModel === undefined` 分支的自检（现 9 条全过）。**已发版**：commit `82e5970`、push main、tag `plugin-v0.2.9`（远端已确认）；skill 未改。`koc-codelint` 与 `npm run verify` 在 bump 后重跑全过。真机复现验证用户本机无该模型，未做。
 
 ## Execution Log
 
@@ -142,3 +143,4 @@ function resolveRoute(defaultModel: AgentDefaultModelLike | undefined): AgentRou
 - 2026-12-08 13:31:23 · log · @GuoJia-Agent · 8d557c6d-7c93-43ac-8c73-5d623e82e1c6 · 三方交叉验证确认 bug（resolveRoute 丢 reasoningEffort，0.2.2-rc.5 已坐实）；定稿方案修正 5 处硬问题，未实施
 - 2026-12-08 13:39:14 · log · @GuoJia-Agent · 8d557c6d-7c93-43ac-8c73-5d623e82e1c6 · worklog 补「人话版因果链与副作用边界」：解释丢字段→适配器默认 high 的六步过程，澄清副作用=坏配置不再被掩盖（非新 bug）
 - 2026-12-08 13:50:00 · log · @GuoJia-Agent · 8d557c6d-7c93-43ac-8c73-5d623e82e1c6 · 已实施：session.service.ts 透传 reasoningEffort + 新增 verify-session-route.mjs（9 条 PASS）+ 文档按 rc.5 同步；verify 与 codelint 全过，未 commit/tag
+- 2026-12-08 13:58:44 · log · @GuoJia-Agent · 8d557c6d-7c93-43ac-8c73-5d623e82e1c6 · 已发版：commit 82e5970、push main、tag plugin-v0.2.9 已推远端；发布前复核并校正文档坐标与自检分支，bump 后 verify/codelint 全过
