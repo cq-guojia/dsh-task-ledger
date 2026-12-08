@@ -1,8 +1,9 @@
 # 20261208-1330-b40d-修复起会话丢失-reasoningeffort: 修复起会话丢失 reasoningEffort
 
 - **Tags**: 会话模型, 推理强度, 宿主接口
-- **Status**: doing · 2026-12-08 14:02:37 · @GuoJia-Agent · 8d557c6d-7c93-43ac-8c73-5d623e82e1c6
+- **Status**: done · 2026-12-08 14:02:47 · @GuoJia-Agent · 8d557c6d-7c93-43ac-8c73-5d623e82e1c6
 - **Created**: 2026-12-08 13:30:15 · @GuoJia-Agent · 8d557c6d-7c93-43ac-8c73-5d623e82e1c6
+- **Sealed**: 2026-12-08 14:02:47 · @GuoJia-Agent · 8d557c6d-7c93-43ac-8c73-5d623e82e1c6
 
 <!-- Header lines are maintained by the script, fixed order: Tags → Status → Created → Sealed.
      The `- **Tags**: …` line is inserted at the top by new --tags; omitted when there are no tags
@@ -145,3 +146,4 @@ function resolveRoute(defaultModel: AgentDefaultModelLike | undefined): AgentRou
 - 2026-12-08 13:50:00 · log · @GuoJia-Agent · 8d557c6d-7c93-43ac-8c73-5d623e82e1c6 · 已实施：session.service.ts 透传 reasoningEffort + 新增 verify-session-route.mjs（9 条 PASS）+ 文档按 rc.5 同步；verify 与 codelint 全过，未 commit/tag
 - 2026-12-08 13:58:44 · log · @GuoJia-Agent · 8d557c6d-7c93-43ac-8c73-5d623e82e1c6 · 已发版：commit 82e5970、push main、tag plugin-v0.2.9 已推远端；发布前复核并校正文档坐标与自检分支，bump 后 verify/codelint 全过
 - 2026-12-08 14:02:37 · log · @GuoJia-Agent · 8d557c6d-7c93-43ac-8c73-5d623e82e1c6 · 收尾：docs 三篇按 docwriter 规范补更新日志与索引说明，check 通过；代码/文档/发版全部完成，准备结案
+- 2026-12-08 14:02:47 · close · @GuoJia-Agent · 8d557c6d-7c93-43ac-8c73-5d623e82e1c6 · sealed: 修复 issue #7：台账起会话漏传 reasoningEffort，宿主默认模型的强度不再生效。resolveRoute 改为把 effort 随 provider/model 一起透传，新增 9 条自检；0.2.2-rc.5 源码复核并同步 docs；发版 plugin-v0.2.9（commit 82e5970）已推远端。verify、codelint、docwriter check 全过；真机验证用户本机无该模型未做。
