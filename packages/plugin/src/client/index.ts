@@ -47,9 +47,10 @@ import {
 import {
 	setSessions,
 	setUiConversation,
+	setUiSession,
 	type SessionsLike,
 } from "./nav";
-import type { UiConversationFace } from "dsh-plugin-core/adv/session";
+import type { UiConversationFace, UiSessionFace } from "dsh-plugin-core/adv/session";
 import { setSessionOpener } from "./nav";
 import { initClientUi } from "./ui-init";
 import { LedgerIcon } from "./ui";
@@ -97,6 +98,8 @@ interface ClientContext {
 	sessions?: SessionsLike;
 	/** 官方会话视图数据面（核心 `openSessionView` 要它）；缺席 ⇒ 没有会话视图，只能跳官方会话页。 */
 	uiConversation?: UiConversationFace;
+	/** 审批 / 题卡活体数据源；核心 0.47.0 起 openSessionView 必填。 */
+	uiSession?: UiSessionFace;
 	/** 官方设置表单服务（`@deepseek-ai/dsh-client-ui-settings` 提供）：插件设置文档的读写面。 */
 	configForms?: {
 		get<T>(namespace: string): SettingsFormScope<T>;
@@ -286,6 +289,11 @@ export function apply(ctx: ClientContext): void {
 	// ④b 会话视图数据面：只读预览（结案会话在跑时给人看过程）；缺席 ⇒ 退回跳官方会话页
 	ctx.inject(["uiConversation"], (sub) => {
 		if (sub.uiConversation !== undefined) setUiConversation(sub.uiConversation);
+	});
+
+	// ④c 审批 / 题卡的活体数据源：核心 0.47.0 起 openSessionView 必填，漏传 = 预览里不画卡
+	ctx.inject(["uiSession"], (sub) => {
+		if (sub.uiSession !== undefined) setUiSession(sub.uiSession);
 	});
 
 	// ⑤ 槽位注册（只依赖 slots，自成一块：locale / layout 缺席也不该让入口消失）

@@ -182,6 +182,15 @@ if (!/checkHistoryDelete/.test(paramsText) || !/parseDeleteHistKey/.test(paramsT
 if (!/completionTexts\?: CompletionTexts/.test(storeText)) {
   problems.push('session-job.store.ts: 终态文案未按动作参数化');
 }
+// 会话预览的审批 / 题卡活体源：核心 0.47.0 起请求必填 uiSession，漏传静默不画卡。
+const navText = readSource(join(clientDir, 'nav.ts'));
+const sessionRequest = navText.match(/openSessionView\(\{([\s\S]*?)\}\)/)?.[1] ?? '';
+if (!/\buiSession\b/.test(sessionRequest)) {
+  problems.push('nav.ts: openSessionView 请求缺 uiSession');
+}
+if (!/ctx\.inject\(\["uiSession"\]/.test(indexText) || !/\bsetUiSession\s*\(/.test(indexText)) {
+  problems.push('index.ts: 未注入 uiSession 服务');
+}
 const localeText = readSource(join(clientDir, 'locales.ts'));
 for (const key of ['releaseTaskCategory', 'cancelTaskCategory', 'deleteTaskCategory', 'deleteHistoryCategory', 'writeReleaseDone', 'writeCancelDone', 'writeDeleteDone']) {
   const occurrences = localeText.split(key).length - 1;
