@@ -224,6 +224,352 @@ func UnionMerge(base, ours, theirs string) string {
 	return head + strings.Join(added, "\n") + "\n"
 }
 
+// MergeWorklog 过程文档的三路合并：表头按 key 在固定位置合，正文按行合。
+//
+// ours 是 :2（远端 / 上游），theirs 是 :3（本地重放的那一个），与 ConflictMarked 同口径。
+// 返回 hard=true 表示有「两边都改了同一处」的行（表头 key 或正文行），标记已写进 text，
+// 这文件必须留给人工，不能 git add / rebase --continue。
+//
+// 表头按 key 在固定位置合并（Tags → Status → Created → Sealed），同一 key 的多行按输入顺序全部保留，
+// 绝不追加到 EOF；正文用 LCS 做三路行合并：单边改动就地采纳，两边各自新增（典型执行记录）都保留，
+// 两边改同一行才标冲突。行文本原样保留，末尾换行只要任一侧有就保留。
+func MergeWorklog(base, ours, theirs string) (text string, hard bool) {
+	bLines, bHead, bEOL := splitWorklog(base)
+	oLines, oHead, oEOL := splitWorklog(ours)
+	tLines, tHead, tEOL := splitWorklog(theirs)
+
+	headText, headHard := mergeWorklogHeaders(bHead, oHead, tHead)
+	body, bodyHard := mergeWorklogBody(bLines, oLines, tLines)
+	var headLines []string
+	if headText != "" {
+		headLines = strings.Split(headText, "\n")
+	}
+	var out []string
+	for _, line := range body {
+		if line == worklogHeaderSentinel {
+			out = append(out, headLines...)
+			continue
+		}
+		out = append(out, line)
+	}
+
+	ending := tEOL || oEOL || bEOL
+	text = strings.Join(out, "\n")
+	if ending && text != "" {
+		text += "\n"
+	}
+	return text, headHard || bodyHard
+}
+
+// worklogHeaderSentinel 在正文行流里占住表头块的位置：表头改动由 mergeWorklogHeaders
+// 按 key 单独算，正文 LCS 只要知道「这里是一块、两边都还在原位」即可。
+const worklogHeaderSentinel = "\x00worklog-header"
+
+var worklogHeaderKeys = []string{"Tags", "Status", "Created", "Sealed"}
+
+func headerKeyOf(line string) (string, bool) {
+	for _, key := range worklogHeaderKeys {
+		if strings.HasPrefix(line, "- **"+key+"**:") {
+			return key, true
+		}
+	}
+	return "", false
+}
+
+// splitWorklog 把表头从行流里摘掉，在原位置插一个哨兵；没有表头也补一个，
+// 这样三边的行流结构一致，表头增删不会被正文 LCS 误判成「删了一行 / 加了一行」。
+func splitWorklog(text string) (lines []string, headers map[string][]string, eol bool) {
+	all := strings.Split(text, "\n")
+	eol = len(all) > 0 && all[len(all)-1] == ""
+	if eol {
+		all = all[:len(all)-1]
+	}
+	headers = map[string][]string{}
+	insertAt := -1
+	for _, line := range all {
+		key, ok := headerKeyOf(line)
+		if !ok {
+			lines = append(lines, line)
+			continue
+		}
+		if insertAt < 0 {
+			insertAt = len(lines)
+		}
+		headers[key] = append(headers[key], line)
+	}
+	if insertAt < 0 {
+		// 没有表头：正文模板是「标题 / 空行 / 表头」，按同一位置补哨兵。
+		insertAt = 2
+		if insertAt > len(lines) {
+			insertAt = len(lines)
+		}
+	}
+	tail := append([]string(nil), lines[insertAt:]...)
+	lines = append([]string(nil), lines[:insertAt]...)
+	lines = append(lines, worklogHeaderSentinel)
+	lines = append(lines, tail...)
+	return lines, headers, eol
+}
+
+func headerEqual(a, b []string) bool {
+	return sameWorklogLines(a, b)
+}
+
+func hasDuplicateHeaderLines(groups ...[]string) bool {
+	for _, group := range groups {
+		if len(group) > 1 {
+			return true
+		}
+	}
+	return false
+}
+
+func worklogHeaderConflict(out []string, ours, theirs []string) []string {
+	left, right := []string{"(远端已删除)"}, []string{"(本地已删除)"}
+	if len(ours) > 0 {
+		left = ours
+	}
+	if len(theirs) > 0 {
+		right = theirs
+	}
+	out = append(out, "<<<<<<< 远端")
+	out = append(out, left...)
+	out = append(out, "=======")
+	out = append(out, right...)
+	out = append(out, ">>>>>>> 本地")
+	return out
+}
+
+// mergeWorklogHeaders 按固定顺序逐 key 三路合；两边把同一个 key 改成不同值 ⇒ 冲突标记。
+// 同一 key 出现多行时，三边完全一致就按输入顺序全部保留；各边不一致就标冲突，
+// 一个重复行都不静默丢。
+func mergeWorklogHeaders(base, ours, theirs map[string][]string) (string, bool) {
+	var out []string
+	hard := false
+	for _, key := range worklogHeaderKeys {
+		b := base[key]
+		o, oHas := ours[key], len(ours[key]) > 0
+		t, tHas := theirs[key], len(theirs[key]) > 0
+		if hasDuplicateHeaderLines(b, o, t) {
+			if headerEqual(b, o) && headerEqual(b, t) {
+				out = append(out, o...)
+				continue
+			}
+			hard = true
+			out = worklogHeaderConflict(out, o, t)
+			continue
+		}
+		var lines []string
+		switch {
+		case headerEqual(o, t):
+			if oHas {
+				lines = o
+			}
+		case headerEqual(o, b):
+			if tHas {
+				lines = t
+			}
+		case headerEqual(t, b):
+			if oHas {
+				lines = o
+			}
+		default:
+			hard = true
+			out = worklogHeaderConflict(out, o, t)
+			continue
+		}
+		out = append(out, lines...)
+	}
+	return strings.Join(out, "\n"), hard
+}
+
+type worklogEdit struct {
+	start   int
+	consume int
+	lines   []string
+}
+
+// worklogEdits 用 LCS 把 target 相对 base 的改动压成不重叠的编辑段。
+func worklogEdits(base, target []string) []worklogEdit {
+	baseAt, targetAt := worklogLCS(base, target)
+	var edits []worklogEdit
+	i, j, start := 0, 0, 0
+	var pending []string
+	flush := func() {
+		if len(pending) > 0 {
+			edits = append(edits, worklogEdit{start: start, consume: i - start, lines: append([]string(nil), pending...)})
+		} else if i > start {
+			edits = append(edits, worklogEdit{start: start, consume: i - start})
+		}
+		pending = nil
+	}
+	for i < len(base) || j < len(target) {
+		if k, ok := baseAt[i]; ok && k == j {
+			flush()
+			i++
+			j++
+			start = i
+			continue
+		}
+		if _, matched := targetAt[j]; j < len(target) && !matched {
+			pending = append(pending, target[j])
+			j++
+			continue
+		}
+		i++
+	}
+	flush()
+	return edits
+}
+
+// worklogLCS 返回 base[i] ↔ target[j] 的匹配下标。
+func worklogLCS(base, target []string) (map[int]int, map[int]int) {
+	n, m := len(base), len(target)
+	dp := make([][]int, n+1)
+	for i := range dp {
+		dp[i] = make([]int, m+1)
+	}
+	for i := n - 1; i >= 0; i-- {
+		for j := m - 1; j >= 0; j-- {
+			if base[i] == target[j] {
+				dp[i][j] = dp[i+1][j+1] + 1
+			} else if dp[i+1][j] >= dp[i][j+1] {
+				dp[i][j] = dp[i+1][j]
+			} else {
+				dp[i][j] = dp[i][j+1]
+			}
+		}
+	}
+	baseAt, targetAt := map[int]int{}, map[int]int{}
+	i, j := 0, 0
+	for i < n && j < m {
+		switch {
+		case base[i] == target[j]:
+			baseAt[i], targetAt[j] = j, i
+			i++
+			j++
+		case dp[i+1][j] >= dp[i][j+1]:
+			i++
+		default:
+			j++
+		}
+	}
+	return baseAt, targetAt
+}
+
+func sameWorklogLines(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// mergeWorklogBody 三路行合并：单边动就采纳，两边都新增就都留，两边改同一行标冲突。
+func mergeWorklogBody(base, ours, theirs []string) ([]string, bool) {
+	ourEdits, theirEdits := worklogEdits(base, ours), worklogEdits(base, theirs)
+	var out []string
+	hard := false
+	io, it, i := 0, 0, 0
+	for i < len(base) || io < len(ourEdits) || it < len(theirEdits) {
+		hasEdit := (io < len(ourEdits) && ourEdits[io].start == i) ||
+			(it < len(theirEdits) && theirEdits[it].start == i)
+		if !hasEdit {
+			if i < len(base) {
+				out = append(out, base[i])
+			}
+			i++
+			continue
+		}
+
+		end := i
+		if io < len(ourEdits) && ourEdits[io].start == i {
+			end = maxWorklog(end, i+ourEdits[io].consume)
+		}
+		if it < len(theirEdits) && theirEdits[it].start == i {
+			end = maxWorklog(end, i+theirEdits[it].consume)
+		}
+		var aEdits, bEdits []worklogEdit
+		gatherEnd := end
+		for {
+			before := gatherEnd
+			for io < len(ourEdits) && (ourEdits[io].start < gatherEnd || (gatherEnd == i && ourEdits[io].start == i)) {
+				aEdits = append(aEdits, ourEdits[io])
+				gatherEnd = maxWorklog(gatherEnd, ourEdits[io].start+ourEdits[io].consume)
+				io++
+			}
+			for it < len(theirEdits) && (theirEdits[it].start < gatherEnd || (gatherEnd == i && theirEdits[it].start == i)) {
+				bEdits = append(bEdits, theirEdits[it])
+				gatherEnd = maxWorklog(gatherEnd, theirEdits[it].start+theirEdits[it].consume)
+				it++
+			}
+			if gatherEnd == before {
+				break
+			}
+		}
+		end = gatherEnd
+		region := base[i:end]
+		ourRep, theirRep := applyWorklogEdits(aEdits), applyWorklogEdits(bEdits)
+
+		switch {
+		case len(aEdits) == 0:
+			out = append(out, theirRep...)
+		case len(bEdits) == 0:
+			out = append(out, ourRep...)
+		case onlyWorklogInserts(aEdits) && onlyWorklogInserts(bEdits):
+			out = append(out, ourRep...)
+			for _, line := range theirRep {
+				if !hasStr(ourRep, line) {
+					out = append(out, line)
+				}
+			}
+		case sameWorklogLines(ourRep, theirRep):
+			out = append(out, ourRep...)
+		case sameWorklogLines(ourRep, region):
+			out = append(out, theirRep...)
+		case sameWorklogLines(theirRep, region):
+			out = append(out, ourRep...)
+		default:
+			hard = true
+			out = append(out, "<<<<<<< 远端")
+			out = append(out, ourRep...)
+			out = append(out, "=======")
+			out = append(out, theirRep...)
+			out = append(out, ">>>>>>> 本地")
+		}
+		i = end
+	}
+	return out, hard
+}
+
+func applyWorklogEdits(edits []worklogEdit) []string {
+	var out []string
+	for _, e := range edits {
+		out = append(out, e.lines...)
+	}
+	return out
+}
+
+func onlyWorklogInserts(edits []worklogEdit) bool {
+	for _, e := range edits {
+		if e.consume != 0 {
+			return false
+		}
+	}
+	return len(edits) > 0
+}
+
+func maxWorklog(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+
 // ConflictMarked 接管一份 JSON 台账冲突：算出「一条一行 + 冲突标记」的新全文。
 // 返回 (文件新文本, 两边都改过的任务号, 认不认这份文件)。
 func ConflictMarked(rel, base, ours, theirs string) (string, []string, bool) {

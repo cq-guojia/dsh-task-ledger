@@ -223,6 +223,11 @@ func (g *GitRepo) GuardBeforeWrite(scope actions.Scope) error {
 // 快进是必须的：只刷工作树的话，「远端新增的内容」会被本次提交原样重放一遍，
 // 推送必被拒、rebase 必冲突（2026-10-21 实测）。快进不了（工作树有未提交改动）
 // 才退回逐个刷。
+//
+// 任何本地脏文件（含 worklog）都跳过，不 stash、不覆盖：本地改动留在原地，
+// 远端差异留到推送阶段由 rebase 的 worklog 感知合并处理（见 MergeWorklog）。
+// 这里绝不动 stash —— 曾经用 `stash push -- <rel>` / 裸 `stash pop` 叠回，
+// stash 返回码被忽略、陈旧 stash 会被误弹，把「没冲突」报成冲突。
 func (g *GitRepo) SyncDown(scope actions.Scope) ([]SyncEntry, error) {
 	upstream := g.Upstream()
 	if upstream == "" {
@@ -249,8 +254,6 @@ func (g *GitRepo) SyncDown(scope actions.Scope) ([]SyncEntry, error) {
 		}
 	}
 	var out []SyncEntry
-	stashed := map[string]SyncEntry{}
-	var stashOrder []string
 	// 本地状态一次 git 调用摸清，别在循环里逐文件起子进程
 	// （每个文件一次 status + 一次 log 会把台账操作拖成几十次 git，明显卡顿）。
 	dirtySet := map[string]bool{}
@@ -272,28 +275,18 @@ func (g *GitRepo) SyncDown(scope actions.Scope) ([]SyncEntry, error) {
 		}
 		// 本地在这一条路径上有「我的东西」⇒ 本次不取最新，保住本地内容：
 		//   - 已提交未推送：checkout 会把已提交的内容回退；
-		//   - 还没入库的新文件：stash 不带 -u 收不走，覆盖后没有副本；
-		//   - 台账文件有未提交改动：它没有 stash 备份这条退路。
-		// 过程文档且已入库的不在此列，照旧走下面的 stash → 取 → 叠回。
-		if aheadSet[rel] || !trackedSet[rel] || (!isWorklogPath(rel) && dirtySet[rel]) {
-			notices.Note("提示：" + rel + " 本地有改动（或本地领先上游），本次跳过取最新，按本地内容改。")
+		//   - 还没入库的新文件：覆盖后没有副本；
+		//   - 有未提交改动（含手写 worklog）：保留本地版本，冲突留到 push 时按语义合。
+		// 这里不再 stash：用户自己的 stash 栈必须原封不动，脏文件也不能被静默覆盖。
+		if aheadSet[rel] || !trackedSet[rel] || dirtySet[rel] {
+			notices.Note("提示：" + rel + " 本地有改动（或本地领先上游），本次跳过取最新，按本地内容改；" +
+				"远端差异会在推送时按文件内容合并（worklog 表头/正文逐行合，不 stash）。")
 			continue
 		}
-		// 「刷之前」的字节先记：手写的那版也算（叠回失败 / 命令失败时要能原样放回）
+		// 「刷之前」的字节先记：命令失败时要能原样放回
 		before := readMaybe(path)
 		entry := SyncEntry{Path: path, Before: before, Had: before != nil}
-		// 手写的过程文档：stash → 取远端最新 → 叠回（合不上就留冲突标记，绝不静默丢弃）
-		if isWorklogPath(rel) && g.isDirty(rel) {
-			g.run("stash", "push", "--quiet", "--", rel)
-			stashed[rel] = entry
-			stashOrder = append(stashOrder, rel)
-		}
 		if proc := g.run("checkout", upstream, "--", rel); proc.Code != 0 {
-			continue
-		}
-		if _, stacked := stashed[rel]; stacked {
-			// 索引必须与工作树一致（都是上游版本），否则紧接着的 stash pop
-			// 会以「本地改动会被覆盖」直接失败，冲突标记根本留不下来
 			continue
 		}
 		// checkout 会把上游版本一并写进索引；失败回滚只按字节还原工作树，
@@ -301,20 +294,6 @@ func (g *GitRepo) SyncDown(scope actions.Scope) ([]SyncEntry, error) {
 		// （只动这一个路径，用户自己暂存的别的东西不受影响）。
 		g.run("reset", "--quiet", "--", rel)
 		if changedBytes(path, before) {
-			out = append(out, entry)
-		}
-	}
-	for _, rel := range stashOrder {
-		entry := stashed[rel]
-		if pop := g.run("stash", "pop", "--quiet"); pop.Code != 0 {
-			// 冲突标记留在工作树里让人合；手写那段同时在 stash 里，一个都没丢
-			return nil, core.Failf("%s 的手写改动与 %s 的最新版本冲突，冲突标记已留在工作树里。\n"+
-				"  处理：逐个编辑解决冲突 → git add <文件> → git stash drop，然后重跑这条命令。\n"+
-				"  顺序不能反：先 drop 再解决，手写的那段就没了。", rel, upstream)
-		}
-		// 叠回去了：索引里那份上游版本也该收干净（工作树已是「上游 + 手写」）
-		g.run("reset", "--quiet", "--", rel)
-		if changedBytes(entry.Path, entry.Before) {
 			out = append(out, entry)
 		}
 	}
@@ -501,12 +480,25 @@ func (g *GitRepo) ResolveConflicts() bool {
 	var notes, hard []string
 	for rel, stage := range stages {
 		if IsAppendOnly(rel) {
-			text := UnionMerge(stage.Base, stage.Ours, stage.Theirs)
+			var text string
+			var hardMerge bool
+			if isWorklogPath(rel) {
+				// 过程文档的表头按 key 在固定位置合、正文按行合：不能像 history
+				// 那样只把两边新增的行追加到 EOF，那会把 Status / Sealed 重复堆在末尾。
+				text, hardMerge = MergeWorklog(stage.Base, stage.Ours, stage.Theirs)
+			} else {
+				text = UnionMerge(stage.Base, stage.Ours, stage.Theirs)
+			}
 			if !ResolveLedgerConflict(filepath.Join(g.Repo, rel), text) {
 				g.abortRebase()
 				return false
 			}
-			notes = append(notes, RenderConflictText(rel, stage.Base, stage.Ours, stage.Theirs))
+			note := RenderConflictText(rel, stage.Base, stage.Ours, stage.Theirs)
+			if hardMerge {
+				note = rel + "：两边都改过同一处（表头或正文），已标出冲突（左侧远端、右侧本地），需要人工定稿。"
+				hard = append(hard, rel)
+			}
+			notes = append(notes, note)
 			continue
 		}
 		text, marked, ok := ConflictMarked(rel, stage.Base, stage.Ours, stage.Theirs)
@@ -523,9 +515,9 @@ func (g *GitRepo) ResolveConflicts() bool {
 	}
 
 	if len(hard) > 0 {
-		// 同一个任务被两边改：不替用户选，标记留着让人定，rebase 留在原地好继续
-		notices.Note("提示：推送被拒后 rebase 撞上冲突，台账里有任务被两边同时改过，" +
-			"已按任务逐个标出冲突（标记里左边是远端、右边是本机），没有替你选任何一个。\n  " +
+		// 同一处被两边改：不替用户选，标记留着让人定，rebase 留在原地好继续
+		notices.Note("提示：推送被拒后 rebase 撞上冲突，台账里有文件被两边同时改过，" +
+			"已逐处标出冲突（标记里左边是远端、右边是本机），没有替你选任何一个。\n  " +
 			strings.Join(hard, "\n  ") +
 			"\n  处理：编辑该文件保留你要的版本 → git add → git rebase --continue；" +
 			"不想合就 git rebase --abort 回到写之前。\n" +

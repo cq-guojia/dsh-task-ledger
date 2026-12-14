@@ -84,7 +84,7 @@ key 每个动作独立：结案两种模式共用 `close:<任务号>`（同一�
 4. **失败收尾只有两套**：`RollbackPresync()` 恢复「写前取最新」覆盖掉的内容，`DiscardCreated()` 删本次新建的文件，成功路径统一 `Clear()`；`CommitStarted` 之后一律不回滚。业务动作自己写坏了走 `store.Snapshot` / `store.Restore`，只还原本次动作碰过的文件，不是 journal。
 5. **唯一一个不回滚的失败分支**：下游读走人（broken pipe）。`shell.IgnoreSIGPIPE()` 让写 stdout 失败变成错误返回，进程继续走完暂存与提交；本次已写过文件就必须提交，否则台账停在「已写未提交」，下一条写命令会被写前 guard 拦死。
 6. **原子性 = 单文件原子写 + 固定写序 + 重跑幂等**，不引入 journal / recover。单文件写走全仓唯一出口 `store.WriteTextAtomic`：临时文件 → write → fsync(file) → chmod → rename → fsync(父目录)。多文件先写目标、后删源，删永远是最后一步。
-7. **写前 guard 会硬拦**：本地台账有未提交改动 / 有未推送的台账提交 / 有未入库的同名文件 / 处于 rebase 中间态 ⇒ 中止并说明怎么处理。detached HEAD 或无上游时只做本地提交并在 stderr 提示。worklog 里人写的改动先 stash、刷完再叠回。
+7. **写前 guard 硬拦的是「远端会盖掉已提交内容」**：有未推送的台账提交 / 处于 rebase 中间态 ⇒ 中止并说明怎么处理；未提交改动与未入库同名文件不再拦，由 `SyncDown` 逐文件跳过取最新。detached HEAD 或无上游时只做本地提交并在 stderr 提示。**SyncDown 不使用 stash**：脏台账与手写 worklog 一律留在原地，远端差异留到推送阶段 rebase 时按语义合；worklog 的表头按 key 在固定位置合、正文按行合，同处被两边改过才留冲突标记交人工。
 8. **开关只有两组**：动作是否只读由 `packages/skill/src/internal/actions/registry.go` 的 `ActionSpec.ReadOnly` 决定；`--no-sync` / `TASK_LEDGER_NO_SYNC` 只控制不碰 git。
 9. **skill 内容单一真源**：内嵌副本是入库产物，改完源重跑 `npm run build` 再提交即可保持一致。
 10. **宿主接口一律查已核实事实**：见 [dependencies/](../dependencies/)，不得凭方法名猜签名。
