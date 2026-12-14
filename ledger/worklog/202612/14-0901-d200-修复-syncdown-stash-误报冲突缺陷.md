@@ -1,7 +1,7 @@
 # 20261214-0901-d200-修复-syncdown-stash-误报冲突缺陷: 修复 SyncDown stash 误报冲突缺陷
 
 - **Tags**: 同步, 暂存, 写命令
-- **Status**: open · 2026-12-14 09:01:54
+- **Status**: doing · 2026-12-14 09:13:49 · @GuoJia-Agent · 8d557c6d-7c93-43ac-8c73-5d623e82e1c6
 - **Created**: 2026-12-14 09:01:54 · @GuoJia-Agent · 8d557c6d-7c93-43ac-8c73-5d623e82e1c6
 
 <!-- Header lines are maintained by the script, fixed order: Tags → Status → Created → Sealed.
@@ -34,3 +34,4 @@
 <!-- Maintained by the script: appended by new / claim / set / release / log / close. Do not edit.
      Backfill with: progress log --id 20261214-0901-d200-修复-syncdown-stash-误报冲突缺陷 --note "...". -->
 - 2026-12-14 09:01:54 · new · @GuoJia-Agent · 8d557c6d-7c93-43ac-8c73-5d623e82e1c6 · created
+- 2026-12-14 09:13:49 · claim · @GuoJia-Agent · 8d557c6d-7c93-43ac-8c73-5d623e82e1c6 · claimed → doing
