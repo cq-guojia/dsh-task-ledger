@@ -1,7 +1,7 @@
 # 20261214-0901-d200-修复-syncdown-stash-误报冲突缺陷: 修复 SyncDown stash 误报冲突缺陷
 
 - **Tags**: 同步, 暂存, 写命令
-- **Status**: doing · 2026-12-14 09:13:49 · @GuoJia-Agent · 8d557c6d-7c93-43ac-8c73-5d623e82e1c6
+- **Status**: doing · 2026-12-14 09:35:14 · @GuoJia-Agent · 8d557c6d-7c93-43ac-8c73-5d623e82e1c6
 - **Created**: 2026-12-14 09:01:54 · @GuoJia-Agent · 8d557c6d-7c93-43ac-8c73-5d623e82e1c6
 
 <!-- Header lines are maintained by the script, fixed order: Tags → Status → Created → Sealed.
@@ -35,3 +35,4 @@
      Backfill with: progress log --id 20261214-0901-d200-修复-syncdown-stash-误报冲突缺陷 --note "...". -->
 - 2026-12-14 09:01:54 · new · @GuoJia-Agent · 8d557c6d-7c93-43ac-8c73-5d623e82e1c6 · created
 - 2026-12-14 09:13:49 · claim · @GuoJia-Agent · 8d557c6d-7c93-43ac-8c73-5d623e82e1c6 · claimed → doing
+- 2026-12-14 09:35:14 · log · @GuoJia-Agent · 8d557c6d-7c93-43ac-8c73-5d623e82e1c6 · 删除 SyncDown 的 stash/pop（gitops.go:281），脏 worklog 改为推送阶段由 MergeWorklog 三路合并；npm test 与 plugin verify 全过，四平台二进制已重建同步
