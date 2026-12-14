@@ -1,7 +1,7 @@
 {
   "identity": {"uuid": "8d557c6d-7c93-43ac-8c73-5d623e82e1c6"},
   "tasks": {
-    "20261214-0901-d200-修复-syncdown-stash-误报冲突缺陷": {"category": "缺陷修复", "created": "2026-12-14 09:01:54", "creator": "8d557c6d-7c93-43ac-8c73-5d623e82e1c6", "creator_name": "GuoJia-Agent", "finished": null, "owner": "8d557c6d-7c93-43ac-8c73-5d623e82e1c6", "owner_name": "GuoJia-Agent", "started": "2026-12-14 09:13:49", "status": "doing", "tags": ["同步", "暂存", "写命令"], "title": "修复 SyncDown stash 误报冲突缺陷", "updated": "2026-12-14 09:40:06", "worklog": "worklog/202612/14-0901-d200-修复-syncdown-stash-误报冲突缺陷.md"}
+    "20261214-0901-d200-修复-syncdown-stash-误报冲突缺陷": {"category": "缺陷修复", "created": "2026-12-14 09:01:54", "creator": "8d557c6d-7c93-43ac-8c73-5d623e82e1c6", "creator_name": "GuoJia-Agent", "finished": null, "owner": "8d557c6d-7c93-43ac-8c73-5d623e82e1c6", "owner_name": "GuoJia-Agent", "started": "2026-12-14 09:13:49", "status": "doing", "tags": ["同步", "暂存", "写命令"], "title": "修复 SyncDown stash 误报冲突缺陷", "updated": "2026-12-14 13:06:48", "worklog": "worklog/202612/14-0901-d200-修复-syncdown-stash-误报冲突缺陷.md"}
   },
   "version": "20261022000000"
 }
