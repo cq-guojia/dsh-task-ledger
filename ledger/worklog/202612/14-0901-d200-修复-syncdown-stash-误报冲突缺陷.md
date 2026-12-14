@@ -1,8 +1,9 @@
 # 20261214-0901-d200-修复-syncdown-stash-误报冲突缺陷: 修复 SyncDown stash 误报冲突缺陷
 
 - **Tags**: 同步, 暂存, 写命令
-- **Status**: doing · 2026-12-14 13:06:48 · @GuoJia-Agent · 8d557c6d-7c93-43ac-8c73-5d623e82e1c6
+- **Status**: done · 2026-12-14 13:08:07 · @GuoJia-Agent · 8d557c6d-7c93-43ac-8c73-5d623e82e1c6
 - **Created**: 2026-12-14 09:01:54 · @GuoJia-Agent · 8d557c6d-7c93-43ac-8c73-5d623e82e1c6
+- **Sealed**: 2026-12-14 13:08:07 · @GuoJia-Agent · 8d557c6d-7c93-43ac-8c73-5d623e82e1c6
 
 <!-- Header lines are maintained by the script, fixed order: Tags → Status → Created → Sealed.
      The `- **Tags**: …` line is inserted at the top by new --tags; omitted when there are no tags
@@ -42,3 +43,4 @@ SyncDown stash 误报冲突已修并发版 `skill-v1.3.63 / plugin-v0.2.12`（co
 - 2026-12-14 09:35:14 · log · @GuoJia-Agent · 8d557c6d-7c93-43ac-8c73-5d623e82e1c6 · 删除 SyncDown 的 stash/pop（gitops.go:281），脏 worklog 改为推送阶段由 MergeWorklog 三路合并；npm test 与 plugin verify 全过，四平台二进制已重建同步
 - 2026-12-14 09:40:06 · log · @GuoJia-Agent · 8d557c6d-7c93-43ac-8c73-5d623e82e1c6 · 已发版 skill-v1.3.63 / plugin-v0.2.12：commit b24fbc5d，main 与双 tag 均已推送
 - 2026-12-14 13:06:48 · log · @GuoJia-Agent · 8d557c6d-7c93-43ac-8c73-5d623e82e1c6 · 错误提示首行改为中文人话（gitops.go:318 stageFail）、index.lock 给手动解锁步骤；toast 多行核心不支持、自动删锁不安全两项明确不做；填完前五节准备结案发版
+- 2026-12-14 13:08:07 · close · @GuoJia-Agent · 8d557c6d-7c93-43ac-8c73-5d623e82e1c6 · sealed: SyncDown stash 误报冲突已修（架构 D：去 stash + 推送阶段 MergeWorklog 三路合并），失败 toast 首行改中文人话 + index.lock 手动解锁步骤；toast 多行核心不支持、自动删锁不安全两项明确不做。npm test / plugin verify 全过，双版本已 bump 待发版。
