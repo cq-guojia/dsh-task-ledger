@@ -109,3 +109,61 @@ func TestCommitRecordsDeletionAndSkipsUntrackedGone(t *testing.T) {
 		t.Errorf("内容没变的文件不该进本次提交：\n%s", out)
 	}
 }
+
+// 失败文案第一行是给 toast 看的（核心只取第一行、抽路径、截 24 字）。
+// 它必须是自解释的人话、不露 git 英文原文，否则用户看到「gitadd失败：fatal:Unabletoc…」
+// 这种莫名其妙的串。原话与处理指引放后续行，全文仍留在 TaskRecord.reason 里。
+func TestStageFailFirstLineIsHumanReadable(t *testing.T) {
+	cases := []struct {
+		name    string
+		op      string
+		detail  string
+		wantIn  string // 第一行必须含
+		wantOut string // 第一行不得含
+	}{
+		{
+			name:    "索引被锁",
+			op:      "add",
+			detail:  "fatal: Unable to create '/code/open-lab/x/.git/index.lock': File exists.",
+			wantIn:  "Git 索引被锁",
+			wantOut: "fatal",
+		},
+		{
+			name:    "普通失败",
+			op:      "commit",
+			detail:  "error: failed to push some refs to 'origin'",
+			wantIn:  "改动没丢",
+			wantOut: "error:",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			msg := stageFail(c.op, gitResult{Code: 1, Stderr: c.detail})
+			lines := strings.SplitN(msg, "\n", 2)
+			if len(lines) != 2 {
+				t.Fatalf("失败文案需要「首行人话 + 后续原话」两段，得到：\n%s", msg)
+			}
+			first := lines[0]
+			if !strings.Contains(first, c.wantIn) {
+				t.Errorf("第一行 %q 应含 %q", first, c.wantIn)
+			}
+			if strings.Contains(first, c.wantOut) {
+				t.Errorf("第一行 %q 不应出现 git 原文片段 %q", first, c.wantOut)
+			}
+			// git 原话必须保留在后续行，供排查。
+			if !strings.Contains(lines[1], c.detail) {
+				t.Errorf("后续行应保留 git 原话 %q，得到：\n%s", c.detail, lines[1])
+			}
+		})
+	}
+}
+
+// 索引被锁的处理指引必须给出「删 .git/index.lock」这个确定动作，否则用户不知道怎么解锁。
+func TestStageFailLockGivesManualStep(t *testing.T) {
+	msg := stageFail("add", gitResult{Code: 1, Stderr: "fatal: Unable to create 'x/.git/index.lock': File exists."})
+	for _, frag := range []string{"index.lock", "删掉", "确认没有别的 git"} {
+		if !strings.Contains(msg, frag) {
+			t.Errorf("索引被锁指引应含 %q，得到：\n%s", frag, msg)
+		}
+	}
+}

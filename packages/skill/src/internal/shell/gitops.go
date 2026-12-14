@@ -315,6 +315,30 @@ func (g *GitRepo) isDirty(rel string) bool {
 	return strings.TrimSpace(res.Stdout) != ""
 }
 
+// stageFail 把写索引阶段（add / rm --cached / commit）的失败翻成两句：
+//   - 第一行是给 toast 看的人话结论。核心只取 reason 第一行、抽掉路径再截 24 字（见
+//     session-job.store.ts 的 shortenReason），所以第一行必须自解释、不露 git 英文原文，
+//     否则就成了「gitadd失败：fatal:Unabletoc…」这种莫名其妙的串。
+//   - 第二行起才是 git 原话 + 处理指引，全文保留在 TaskRecord.reason 里供排查。
+//
+// index.lock 是最常见且能给出确定指引的一种，单独点名：它多半是上次 git 异常退出留下的
+// 残留锁，不是本次改动出错。这里只写清楚的手动处理步骤，绝不自动删锁——无法在删之前
+// 确认没有别的进程（含其它机器经共享目录）正持有活锁，误删会损坏索引。
+func stageFail(op string, r gitResult) string {
+	detail := r.detail()
+	if strings.Contains(detail, "index.lock") &&
+		(strings.Contains(detail, "File exists") || strings.Contains(detail, "Unable to create")) {
+		return fmt.Sprintf("Git 索引被锁，改动没丢、提交未完成\n"+
+			"  git 报错：%s\n"+
+			"  处理：多半是上次 git 异常退出残留的 .git/index.lock（不是本次改动出错）。"+
+			"确认没有别的 git / 编辑器在操作这个仓库后，删掉仓库里的 .git/index.lock，再重跑本任务即可；"+
+			"文件都在磁盘上，没有丢。", detail)
+	}
+	return fmt.Sprintf("git %s 失败，改动没丢、提交未完成\n"+
+		"  git 报错：%s\n"+
+		"  处理：按 git 报错处理（常见：钩子 / 权限 / 磁盘空间）后重跑；文件都在磁盘上，没有丢。", op, detail)
+}
+
 // Commit 只提交台账那几个文件（不带 pathspec 会把用户自己暂存的别的东西一起卷进来）。
 func (g *GitRepo) Commit(files []string, message string) error {
 	rels := make([]string, 0, len(files))
@@ -346,12 +370,12 @@ func (g *GitRepo) Commit(files []string, message string) error {
 	}
 	if len(stage) > 0 {
 		if add := g.run(append([]string{"add", "--"}, stage...)...); add.Code != 0 {
-			return core.Failf("git add 失败：%s\n  处理：文件还在磁盘上（本次改动没丢），按提示处理后重跑。", add.detail())
+			return core.Failf("%s", stageFail("add", add))
 		}
 	}
 	if len(removed) > 0 {
 		if rm := g.run(append([]string{"rm", "--cached", "--quiet", "--ignore-unmatch", "--"}, removed...)...); rm.Code != 0 {
-			return core.Failf("git rm 失败：%s\n  处理：改动还在磁盘上（本次改动没丢），按提示处理后重跑。", rm.detail())
+			return core.Failf("%s", stageFail("rm", rm))
 		}
 	}
 	touched := append(append([]string{}, stage...), removed...)
@@ -372,7 +396,7 @@ func (g *GitRepo) Commit(files []string, message string) error {
 	}
 	commit := g.run(append([]string{"commit", "--no-verify", "-m", message, "--"}, changed...)...)
 	if commit.Code != 0 {
-		return core.Failf("git commit 失败：%s\n  处理：文件已暂存、本次改动没丢；按提示处理（常见：commit 检查钩子拒了消息）后重跑。", commit.detail())
+		return core.Failf("%s", stageFail("commit", commit))
 	}
 	return nil
 }
