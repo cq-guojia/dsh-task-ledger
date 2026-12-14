@@ -188,8 +188,14 @@ const sessionRequest = navText.match(/openSessionView\(\{([\s\S]*?)\}\)/)?.[1] ?
 if (!/\buiSession\b/.test(sessionRequest)) {
   problems.push('nav.ts: openSessionView 请求缺 uiSession');
 }
-if (!/ctx\.inject\(\["uiSession"\]/.test(indexText) || !/\bsetUiSession\s*\(/.test(indexText)) {
-  problems.push('index.ts: 未注入 uiSession 服务');
+// 宿主 0.3.0 起 sessionStatus 拆独立子服务：同一 inject 纤维须同时声明 uiSession + uiSession.sessionStatus，
+// 并在 package.json 的 dsh.client.inject 注册对应包，否则点开预览崩槽 / 审批题卡不画。
+if (!/ctx\.inject\(\["uiSession",\s*"uiSession\.sessionStatus"\]/.test(indexText) || !/\bsetUiSession\s*\(/.test(indexText)) {
+  problems.push('index.ts: 未在 inject 纤维同时声明 uiSession 与 uiSession.sessionStatus');
+}
+const pluginPkgText = readFileSync(join(root, 'package.json'), 'utf8');
+if (!pluginPkgText.includes('"@deepseek-ai/dsh-client-ui-session-status"')) {
+  problems.push('package.json: dsh.client.inject 缺 @deepseek-ai/dsh-client-ui-session-status');
 }
 const localeText = readSource(join(clientDir, 'locales.ts'));
 for (const key of ['releaseTaskCategory', 'cancelTaskCategory', 'deleteTaskCategory', 'deleteHistoryCategory', 'writeReleaseDone', 'writeCancelDone', 'writeDeleteDone']) {

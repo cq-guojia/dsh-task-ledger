@@ -291,8 +291,10 @@ export function apply(ctx: ClientContext): void {
 		if (sub.uiConversation !== undefined) setUiConversation(sub.uiConversation);
 	});
 
-	// ④c 审批 / 题卡的活体数据源：核心 0.47.0 起 openSessionView 必填，漏传 = 预览里不画卡
-	ctx.inject(["uiSession"], (sub) => {
+	// ④c 审批 / 题卡的活体数据源：核心 0.47.0 起 openSessionView 必填，漏传 = 预览里不画卡。
+	// 宿主 0.3.0 起 sessionStatus 拆成独立 Cordis 子服务：同一 inject 纤维必须同时声明全名，
+	// 否则核心读 getter 抛错 → 能力降级 invalid，预览里审批 / 题卡不画。
+	ctx.inject(["uiSession", "uiSession.sessionStatus"], (sub) => {
 		if (sub.uiSession !== undefined) setUiSession(sub.uiSession);
 	});
 
