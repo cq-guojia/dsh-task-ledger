@@ -40,22 +40,23 @@ type Args struct {
 	NoSync  bool
 	JSON    bool
 
-	Title     string
-	TID       string
-	Created   string
-	Category  string
-	Tags      []string
-	Mine      bool
-	Pool      bool
-	Owner     *string
-	OwnerName *string
-	Status    string
-	Tag       *string
-	Keyword   *string // history --keyword：标题 / 摘要 / 标签 的子串匹配
-	Since     *string
-	Until     *string
-	Limit     *int
-	Months    *int
+	Title      string
+	TID        string
+	ExplicitID bool // --id 是否由调用方明确给出：只有显式给号才允许幂等重跑
+	Created    string
+	Category   string
+	Tags       []string
+	Mine       bool
+	Pool       bool
+	Owner      *string
+	OwnerName  *string
+	Status     string
+	Tag        *string
+	Keyword    *string // history --keyword：标题 / 摘要 / 标签 的子串匹配
+	Since      *string
+	Until      *string
+	Limit      *int
+	Months     *int
 	// 年龄阈值（天）：不传用内置默认，传了覆盖（list / stats 同一套）
 	StaleDays   *int
 	OverdueDays *int
@@ -266,6 +267,7 @@ func applyFlag(a *Args, name, value string) error {
 		a.Title = value
 	case "--id":
 		a.TID = value
+		a.ExplicitID = true
 	case "--created":
 		a.Created = value
 	case "--category":

@@ -158,6 +158,21 @@ func runCommand(command string, args *Args, log *store.WriteLog) (int, error) {
 		}
 	}
 
+	// 显式 --id 的 created 必须在取最新之后才回填：取最新前本地可能还没有那条任务，
+	// 那时按 Now() 算出的锁/提交范围会指错月份，取最新后业务层又因 created 不等而拒绝。
+	if command == "new" && args.ExplicitID && params.Tid != "" {
+		if task, ok := existingTask(repo, me, params.Tid); ok {
+			if stored, ok := task["created"].(string); ok && stored != "" && stored != params.Created {
+				params.Created = stored
+				_, actScope, err = PresyncScope(repo, me, lockAction, lockParams(params))
+				if err != nil {
+					return 0, err
+				}
+				scope = bootScope.Or(actScope)
+			}
+		}
+	}
+
 	// 自举会登记自己（改 owners.json、缺文件时建池与分片）。它碰过的文件按「命令前的字节」
 	// 记进记账本：成功时照常提交（登记必须进仓），失败时由 RollbackPresync 一起还回去 ——
 	// 否则一条失败的命令会把台账留在「已写未提交」，下一条写命令被写前 guard 拦死。
@@ -195,6 +210,15 @@ func runCommand(command string, args *Args, log *store.WriteLog) (int, error) {
 		return 0, err
 	}
 	if err := finalize(command, args, log, messageOf(value)); err != nil {
+		if command == "new" {
+			// 文件已落盘但没进 git：回执必须给出任务号，否则调用方重试只能裸跑 new，
+			// 那会生成新号并把同一需求建成两条。
+			tid := ""
+			if res, ok := value.(*actions.Result); ok {
+				tid, _ = res.Payload["tid"].(string)
+			}
+			return 0, core.Failf("新建任务 %s 提交失败：重跑请带 --id %s 与原参数（含 --created），不要裸跑 new。\n%v", tid, tid, err)
+		}
 		return 0, err
 	}
 	return ExitOK, nil
@@ -329,19 +353,20 @@ func messageOf(value any) *string {
 // paramsOf 按名册挑参数；**不许把整个 Args 透传进业务层**。
 func paramsOf(command string, a *Args, repo string, me core.Identity) (actions.Params, error) {
 	p := actions.Params{
-		Title:    a.Title,
-		Tid:      a.TID,
-		Created:  a.Created,
-		Category: nonEmptyPtr(a.Category),
-		Tags:     a.Tags,
-		Mine:     a.Mine,
-		Owner:    a.Owner,
-		Release:  a.Release,
-		Note:     a.Note,
-		Summary:  a.Summary,
-		Finished: a.Finished,
-		Cancel:   a.Cancel,
-		Deep:     a.Deep,
+		Title:      a.Title,
+		Tid:        a.TID,
+		ExplicitID: a.ExplicitID,
+		Created:    a.Created,
+		Category:   nonEmptyPtr(a.Category),
+		Tags:       a.Tags,
+		Mine:       a.Mine,
+		Owner:      a.Owner,
+		Release:    a.Release,
+		Note:       a.Note,
+		Summary:    a.Summary,
+		Finished:   a.Finished,
+		Cancel:     a.Cancel,
+		Deep:       a.Deep,
 		// forget 专用：界面逐本台账删自己时不清身份，留到最后 logout
 		KeepIdentity: a.KeepIdentity,
 		List:         a.Query,
@@ -403,6 +428,18 @@ func taskSnapshot(repo string, me core.Identity) (map[string]struct{}, error) {
 		}
 	}
 	return tasks, nil
+}
+
+// existingTask 显式 --id 指向的已落盘任务（公共池或我的分片）。只读，不写、不建文件。
+func existingTask(repo string, me core.Identity, tid string) (map[string]any, bool) {
+	for _, rel := range []string{core.PoolRel, actions.ShardRelOf(repo, me.UUID)} {
+		task, ok, err := store.NewTaskStore(repo, rel, nil).Get(tid)
+		if err != nil || !ok || task == nil {
+			continue
+		}
+		return task, true
+	}
+	return nil, false
 }
 
 // lockParams 交给 LockScope 的参数（只给算锁集用得上的那几个键）。

@@ -177,7 +177,7 @@ func SaveTrendAnchors(dir string, a *TrendAnchors) error
 type Result struct {
     Changed     []string      // 改了哪些字段名（不是文件名、不是任务号）
     Where       *string       // 主要落在哪个文件（相对 repo）
-    AlreadyDone bool          // 重跑发现已经做过 ⇒ 退出码仍是 0
+    AlreadyDone bool          // 重跑发现已经做过 ⇒ 退出码仍是 0；new 显式 --id 且字段全等也走这条（零写，外壳补提交残留）
     Message     *string       // git 提交说明；nil ⇒ 外壳用默认模板
     Worklog     *WorklogView  // {Path, Text, Error}
     Payload     map[string]any

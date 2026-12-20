@@ -7,19 +7,20 @@ import "github.com/cq-guojia/dsh-task-ledger/skill/src/internal/core"
 
 // Params 外壳把命令行装成它，动作各取所需。
 type Params struct {
-	Title    string
-	Tid      string
-	Created  string
-	Category *string
-	Tags     []string
-	Mine     bool
-	Owner    *string
-	Release  bool
-	Note     string
-	Summary  string
-	Finished string
-	Cancel   bool
-	Deep     bool
+	Title      string
+	Tid        string
+	ExplicitID bool // --id 显式给出才允许幂等重跑（自动生成的号撞号仍是重号）
+	Created    string
+	Category   *string
+	Tags       []string
+	Mine       bool
+	Owner      *string
+	Release    bool
+	Note       string
+	Summary    string
+	Finished   string
+	Cancel     bool
+	Deep       bool
 	// KeepIdentity forget 专用：只摘名册与分片，不清本机身份文件
 	KeepIdentity bool
 	List         *ListQuery
@@ -41,9 +42,9 @@ type ActionSpec struct {
 var ACTIONS = map[string]ActionSpec{
 	"new": {
 		Render: "result",
-		Params: []string{"title", "tid", "created", "category", "tags", "mine"},
+		Params: []string{"title", "tid", "explicit_id", "created", "category", "tags", "mine"},
 		Run: func(repo string, me core.Identity, p Params) (any, error) {
-			return NewTask(repo, me, NewTaskParams{Title: p.Title, Tid: p.Tid, Created: p.Created, Category: p.Category, Tags: p.Tags, Mine: p.Mine})
+			return NewTask(repo, me, NewTaskParams{Title: p.Title, Tid: p.Tid, ExplicitID: p.ExplicitID, Created: p.Created, Category: p.Category, Tags: p.Tags, Mine: p.Mine})
 		},
 	},
 	"claim": {

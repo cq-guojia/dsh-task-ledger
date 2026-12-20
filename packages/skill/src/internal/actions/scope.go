@@ -151,11 +151,8 @@ func LockScope(repo string, me core.Identity, action string, params map[string]a
 		return Scope{Files: []string{index, pool, mine}}, nil
 
 	case "new":
-		mineFlag, _ := params["mine"].(bool)
-		target := pool
-		if mineFlag {
-			target = mine
-		}
+		// 判重要同时看池与我的分片（互为 target/other），幂等还要核对别人的分片；
+		// 锁集宁宽不许窄：三者与本次过程文档一起锁，判定依据全在锁内。
 		created, _ := params["created"].(string)
 		var doc []string
 		monthDir := core.WorklogDir
@@ -163,7 +160,7 @@ func LockScope(repo string, me core.Identity, action string, params map[string]a
 			doc = []string{core.WorklogRel(tid, created)}
 			monthDir = core.WorklogDirFor(created)
 		}
-		return Scope{Files: mergeRel([]string{target}, doc), Dirs: []string{monthDir}}, nil
+		return Scope{Files: mergeRel(append([]string{pool, mine, index}, others...), doc), Dirs: []string{monthDir}}, nil
 
 	case "claim":
 		wfiles, wdirs := worklogOf(repo, tid)

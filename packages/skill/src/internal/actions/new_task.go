@@ -3,6 +3,7 @@ package actions
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 
 	"github.com/cq-guojia/dsh-task-ledger/skill/src/internal/core"
@@ -17,12 +18,13 @@ var NewFields = []string{"created", "title", "status", "owner", "creator", "work
 
 // NewTaskParams 建任务的入参。
 type NewTaskParams struct {
-	Title    string
-	Tid      string
-	Created  string
-	Category *string
-	Tags     []string
-	Mine     bool
+	Title      string
+	Tid        string
+	ExplicitID bool // 只有调用方显式给 --id 才允许幂等重跑；自动生成的号撞号仍按重号拒绝
+	Created    string
+	Category   *string
+	Tags       []string
+	Mine       bool
 }
 
 // NewTask 写序：ensure_dir(当月文档目录) → 过程文档（含首条记录）→ 台账。
@@ -62,32 +64,11 @@ func NewTask(repo string, me core.Identity, p NewTaskParams) (*Result, error) {
 	if p.Mine {
 		target = mineStore
 	}
-
-	if task, ok, err := target.Get(tid); err != nil {
-		return nil, err
-	} else if ok && task != nil {
-		return nil, core.Failf("任务号 %s 已经存在了（这不是重跑，是重号）。", tid)
-	}
-	other := pool
+	// other 必须是「另一侧」：--self 写我的分片、另一侧就是池；不写池、另一侧就是我的分片。
+	// 若和 target 指向同一文件，查重会把同一条算成两处，或漏掉跨分区的同号残留。
+	other := mineStore
 	if p.Mine {
-		other = mineStore
-	}
-	if task, ok, err := other.Get(tid); err != nil {
-		return nil, err
-	} else if ok && task != nil {
-		return nil, core.Failf("任务号 %s 已经存在了（这不是重跑，是重号）。", tid)
-	}
-
-	docRel := core.WorklogRel(tid, p.Created)
-	path := filepath.Join(repo, core.ToRepoRel(docRel))
-	if _, statErr := os.Stat(path); statErr == nil {
-		return nil, core.Failf("任务号 %s 的过程文档已经存在（同名号的在办 / 已结案任务占着同一篇文档）。\n  处理：换一个 --id，别复用历史号。\n  若上次 new 崩在中间（文档已写、台账没落），这篇就是它留下的：确认内容要保留就换号重建；非要复用这一号，先把那篇文档挪走再重跑。", tid)
-	}
-
-	logs := store.NewWorklogStore(repo)
-	beforeDoc, hadDoc, err := store.Snapshot(path)
-	if err != nil {
-		return nil, err
+		other = pool
 	}
 
 	status := "open"
@@ -97,7 +78,9 @@ func NewTask(repo string, me core.Identity, p NewTaskParams) (*Result, error) {
 		owner = me.UUID
 		ownerName = nilIfEmpty(me.Name)
 	}
-	task := map[string]any{
+	docRel := core.WorklogRel(tid, p.Created)
+	path := filepath.Join(repo, core.ToRepoRel(docRel))
+	want := map[string]any{
 		"title":        cleanTitle,
 		"created":      p.Created,
 		"status":       status,
@@ -113,7 +96,76 @@ func NewTask(repo string, me core.Identity, p NewTaskParams) (*Result, error) {
 		"finished":     nil,
 	}
 	if p.Mine {
-		task["started"] = p.Created
+		want["started"] = p.Created
+	}
+
+	// 先把所有可能出现的同号位置查全，再决定是否收敛：早退会漏掉另一侧 / 别人的分片
+	// 的重复残留，把本该拒绝的脏状态静默放过。
+	var targetTask map[string]any
+	places := []string{}
+	if task, ok, err := target.Get(tid); err != nil {
+		return nil, err
+	} else if ok && task != nil {
+		targetTask = task
+		places = append(places, Rel(repo, target.Path))
+	}
+	if task, ok, err := other.Get(tid); err != nil {
+		return nil, err
+	} else if ok && task != nil {
+		places = append(places, Rel(repo, other.Path))
+	}
+	if shards, err := store.NewOwnersIndex(repo).Shards(); err == nil {
+		ledgerRoot := filepath.Join(repo, core.LedgerDir)
+		for key, abs := range shards {
+			if key == core.Normalize(me.UUID) {
+				continue
+			}
+			// Shards() 给绝对路径，TaskStore 要相对 ledger/ 的路径。
+			rel, err := filepath.Rel(ledgerRoot, abs)
+			if err != nil || strings.HasPrefix(rel, "..") {
+				continue
+			}
+			rel = filepath.ToSlash(rel)
+			if task, ok, err := store.NewTaskStore(repo, rel, nil).Get(tid); err == nil && ok && task != nil {
+				places = append(places, rel)
+			}
+		}
+	}
+	if len(places) > 1 {
+		return nil, core.Failf("任务号 %s 同时出现在多处（%s）：这是搬移 / 并发留下的重复残留，先人工确认保留哪条。", tid, strings.Join(places, "、"))
+	}
+	if len(places) > 0 && targetTask == nil {
+		return nil, core.Failf("任务号 %s 已在另一侧或别人的分片存在（%s），不能跨分区接管。", tid, strings.Join(places, "、"))
+	}
+	// 已结案同号不许复活：历史层按过程文档链接反查，命中即拒绝。
+	history := store.NewHistoryStore(repo)
+	for _, hpath := range history.Sources() {
+		text, err := history.Read(hpath)
+		if err != nil {
+			continue
+		}
+		rows, _ := core.ParseHistory(text)
+		for _, row := range rows {
+			if core.WorklogMatchesTask(row.Worklog, tid) {
+				return nil, core.Failf("任务号 %s 已结案（见 %s），不能重新建一条。", tid, Rel(repo, hpath))
+			}
+		}
+	}
+	if targetTask != nil {
+		if !p.ExplicitID || !sameNewTask(targetTask, want) {
+			return nil, core.Failf("任务号 %s 已经存在，且内容与本次不一致（这不是重跑，是重号）。\n  处理：先确认已落盘的那条是不是同一件事；是就别换号新建，让用户提交它。", tid)
+		}
+		return alreadyResult(repo, path, target.Path, tid), nil
+	}
+
+	if _, statErr := os.Stat(path); statErr == nil {
+		return nil, core.Failf("任务号 %s 的过程文档已经存在（同名号的在办 / 已结案任务占着同一篇文档）。\n  处理：这是上次崩在「文档已写、台账没落」留下的孤儿文档，当前不做自愈；确认内容要保留就换号重建，确认不要才手工移走它。", tid)
+	}
+
+	logs := store.NewWorklogStore(repo)
+	beforeDoc, hadDoc, err := store.Snapshot(path)
+	if err != nil {
+		return nil, err
 	}
 
 	kind := "created"
@@ -131,7 +183,7 @@ func NewTask(repo string, me core.Identity, p NewTaskParams) (*Result, error) {
 			core.ExecLine(p.Created, me.Stamp(), "new", kind))
 	}
 	if err == nil {
-		err = target.Put(tid, task)
+		err = target.Put(tid, want)
 	}
 	if err != nil {
 		_ = target.Drop(tid)
@@ -165,4 +217,71 @@ func nilIfEmpty(s string) any {
 		return nil
 	}
 	return s
+}
+
+// stringListOf 兼容内存里的 []string 与读盘后的 []any。
+func stringListOf(v any) ([]string, bool) {
+	switch x := v.(type) {
+	case []string:
+		return x, true
+	case []any:
+		out := make([]string, 0, len(x))
+		for _, item := range x {
+			s, ok := item.(string)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, s)
+		}
+		return out, true
+	}
+	return nil, false
+}
+
+// sameNewTask 严格全等：键集合、每个字段的类型与值都要一致。
+// 用 strOf 折叠标量会把非字符串垃圾值当成空值，从而误收敛别人的任务。
+func sameNewTask(got, want map[string]any) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	for key, wantValue := range want {
+		gotValue, ok := got[key]
+		if !ok {
+			return false
+		}
+		if key == "tags" {
+			gotTags, ok1 := stringListOf(gotValue)
+			wantTags, ok2 := stringListOf(wantValue)
+			if !ok1 || !ok2 || len(gotTags) != len(wantTags) {
+				return false
+			}
+			for i := range gotTags {
+				if gotTags[i] != wantTags[i] {
+					return false
+				}
+			}
+			continue
+		}
+		if !reflect.DeepEqual(gotValue, wantValue) {
+			return false
+		}
+	}
+	return true
+}
+
+// alreadyResult 幂等空转：零写、不改执行记录；由外壳按记账本补提交残留。
+func alreadyResult(repo, path, storePath, tid string) *Result {
+	viewPath := Rel(repo, path)
+	var view WorklogView
+	view.Path = &viewPath
+	if text, err := store.NewWorklogStore(repo).Read(path); err == nil {
+		view.Text = &text
+	}
+	where := Rel(repo, storePath)
+	return &Result{
+		AlreadyDone: true,
+		Where:       &where,
+		Worklog:     &view,
+		Payload:     map[string]any{"tid": tid},
+	}
 }
