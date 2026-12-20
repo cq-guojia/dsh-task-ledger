@@ -185,6 +185,7 @@ type Result struct {
 }
 type Params struct {
     Title, Tid, Created string
+    ExplicitID bool          // --id 显式给出才允许幂等重跑（自动生成的号撞号仍是重号）
     Category *string
     Tags []string
     Mine bool
@@ -193,6 +194,7 @@ type Params struct {
     Note, Summary, Finished string
     Cancel bool
     Deep bool
+    KeepIdentity bool        // forget 专用：只摘名册与分片，不清本机身份文件
     List *ListQuery; History *HistoryQuery; Trend *TrendQuery
 }
 
@@ -338,3 +340,4 @@ func (t *termState) readKey() key
 - 2026-11-08 23:04:19：目录结构统一为字符画树，逐行补说明
 - 2026-11-10 22:37:27：统一正文树说明列宽，源码路径补全为仓库内完整路径
 - 2026-11-25 23:14:33：delete 命令与动作接口统一为 --id 任务号，新增 DeleteById 分流
+- 2026-12-20：Params 补 ExplicitID / KeepIdentity 两字段，与 registry.go 结构体对齐

@@ -240,11 +240,30 @@ func stringListOf(v any) ([]string, bool) {
 
 // sameNewTask 严格全等：键集合、每个字段的类型与值都要一致。
 // 用 strOf 折叠标量会把非字符串垃圾值当成空值，从而误收敛别人的任务。
+//
+// 两个例外是 creator_name / owner_name：它们只是身份的展示快照（改名即变），
+// 项目惯例里身份唯一键是 uuid、name 不参与任何逻辑判定。拿它们当判据会让
+// 用户改昵称后按回执带 --id 重跑误判成「重号」、残留无法收敛；换人重跑仍由
+// creator / owner 的 uuid 差异拦住，所以跳过 name 不削弱防误收敛。
 func sameNewTask(got, want map[string]any) bool {
-	if len(got) != len(want) {
+	// 键集合按「排除 name 后」严格相等：既不能多字段，也不能少字段。
+	// 否则「少一个 name、多一个任意字段」会让 len 相等而蒙混过关。
+	count := func(m map[string]any) int {
+		n := 0
+		for k := range m {
+			if k != "creator_name" && k != "owner_name" {
+				n++
+			}
+		}
+		return n
+	}
+	if count(got) != count(want) {
 		return false
 	}
 	for key, wantValue := range want {
+		if key == "creator_name" || key == "owner_name" {
+			continue
+		}
 		gotValue, ok := got[key]
 		if !ok {
 			return false

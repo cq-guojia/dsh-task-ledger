@@ -241,7 +241,7 @@ func finalize(command string, args *Args, log *store.WriteLog, message *string) 
 			// 以前这条路径一个字都不打，「已写未提交」就此静默腐烂
 			notices.Note("提示：--no-sync 本次只写了本地文件、未签入 git（也未推送）。\n" +
 				"  处理：确认后自行 git add ledger && git commit && git push；" +
-				"留着不提交的话，下一条写命令会被「本地有未提交的台账改动」拦住。")
+				"留着不提交的话，下一条写命令会把这些本地改动按整个台账文件一起提交，留意别混入不想提交的内容。")
 		}
 		log.Clear()
 		return nil

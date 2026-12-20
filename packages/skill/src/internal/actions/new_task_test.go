@@ -196,3 +196,42 @@ func TestNewTaskStrictEquality(t *testing.T) {
 		}
 	})
 }
+
+// name 是展示快照、不是身份判据：改昵称后按回执幂等重跑必须仍收敛，
+// 但换人（uuid 不同）即使同名也不许收敛。
+func TestNewTaskDisplayNameNotIdentity(t *testing.T) {
+	t.Run("改名后同 uuid 仍收敛", func(t *testing.T) {
+		task := newTestTask(newTid, true)
+		task["creator_name"] = "旧昵称"
+		task["owner_name"] = "旧昵称"
+		repo, me := tempLedger(t, task)
+		newTestDoc(t, repo, me, newTid, true)
+		res, err := NewTask(repo, me, newParams(newTid, true, []string{"台账", "校验"}, true))
+		if err != nil || res == nil || !res.AlreadyDone {
+			t.Fatalf("仅昵称变化应仍判同内容并幂等收敛：err=%v res=%v", err, res)
+		}
+	})
+	t.Run("少 name 多字段不能蒙混", func(t *testing.T) {
+		task := newTestTask(newTid, true)
+		delete(task, "owner_name")
+		task["意外字段"] = "混进来"
+		repo, me := tempLedger(t, task)
+		newTestDoc(t, repo, me, newTid, true)
+		if _, err := NewTask(repo, me, newParams(newTid, true, []string{"台账", "校验"}, true)); err == nil {
+			t.Fatal("少一个 name、多一个字段后键数仍相等，但绝不能被当成同内容")
+		}
+	})
+	t.Run("换人 uuid 不同即便同名也拒绝", func(t *testing.T) {
+		const otherUUID = "99999999-8888-7777-6666-555555555555"
+		task := newTestTask(newTid, true)
+		task["creator"] = otherUUID
+		task["owner"] = otherUUID
+		task["creator_name"] = "同名"
+		task["owner_name"] = "同名"
+		repo, me := tempLedger(t, task)
+		newTestDoc(t, repo, me, newTid, true)
+		if _, err := NewTask(repo, me, newParams(newTid, true, []string{"台账", "校验"}, true)); err == nil {
+			t.Fatal("uuid 不同就是别人，哪怕展示名相同也必须拒绝")
+		}
+	})
+}

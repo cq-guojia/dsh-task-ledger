@@ -182,8 +182,10 @@ func (g *GitRepo) CheckRepoState() error {
 	return nil
 }
 
-// GuardBeforeWrite 本地有未提交的台账改动 / 有未推送的台账提交 / 有未入库的同名文件 /
-// 处于 rebase 中间态 ⇒ 业务错误并说明怎么处理。在 SyncDown 之前调。
+// GuardBeforeWrite 写前两查：仓库处于 rebase / merge 中间态 ⇒ 业务错误；
+// 本地有未推送的台账提交 ⇒ 先自动推一次，推不干净才报错。
+// 未提交改动与未入库同名文件不再硬拦，留给 SyncDown 跳过取最新、推送阶段按任务号合并。
+// 在 SyncDown 之前调。
 func (g *GitRepo) GuardBeforeWrite(scope actions.Scope) error {
 	rels := g.rels(scope)
 	if len(rels) == 0 {
