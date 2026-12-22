@@ -19,7 +19,7 @@
 ```
 main.go                    ← 只把 argv 与退出码转给 shell.Main
    ↓
-shell/                    ← 取最新 → 自举 → 调动作 → 打印 → 提交推送 → 退出码
+shell/                    ← 取最新 → 自举 → 调动作 → 提交推送 → 打印 → 退出码
    ↓
 actions/                  ← 一个动作一个函数：定顺序、定重跑规则、开事务
    ↓
@@ -90,7 +90,7 @@ func RemoveIfExists(path string) error
 
 同目录建临时文件 → 写入 → 刷盘 → 改权限 → 改名替换 → 刷父目录，任何 IO 错误包成 `core.Fail`。`track=true` 记进记账本；`false` 全仓只有三处：`store.Restore`（失败回滚）、`actions.InitIdentity`（写在仓库外的身份文件）、`shell.ResolveLedgerConflict`（由 `git rebase --continue` 自己提交）。其余一律不许用 `false`。
 
-`SyncDown` 不写盘：取最新由 `git checkout <upstream> -- <rel>` 改工作树，它只返回 `[]SyncEntry{Path, Before, Had}`，由 runner 逐条 `log.RecordPresync` 补记进记账本，所以远端刷下来的内容照样随本次提交入库。原子写不替人建父目录（只有 `EnsureDir`）、不写符号链接。`Snapshot` / `Restore` 是结案等多文件动作的兜底手段，不引 journal。
+`SyncDown` 不写盘：取最新由 `git checkout <upstream> -- <rel>` 改工作树，它只返回 `[]SyncEntry{Path, Before, Had}`，由 runner 逐条 `log.RecordPresync` 补记进记账本，所以远端刷下来的内容照样随本次提交入库。原子写不替人建父目录（只有 `EnsureDir`）、不写符号链接。`Snapshot` / `Restore` 是结案等多文件动作的兜底手段，不引 journal。写前探测（`Reachable`）走只读 `ls-remote`，不写 `.git`；真正的 `fetch` 只在 `SyncDown` 写阶段做；本地 `.git` 不可写（权限 / 只读挂载 / 受限沙箱）报错中止，不降级离线。
 
 ### 2.2 记账本（`dirty.go`）
 
@@ -100,14 +100,14 @@ func (w *WriteLog) Record(path string, track, created bool)
 func (w *WriteLog) RecordPresync(path string, before []byte, had bool)
 func (w *WriteLog) CommitSet() []string
 func (w *WriteLog) HasWrites() bool
-func (w *WriteLog) RollbackPresync() []string
-func (w *WriteLog) DiscardCreated() []string
+func (w *WriteLog) RollbackPresync() error
+func (w *WriteLog) DiscardCreated() error
 func (w *WriteLog) Clear()
 func Bound(log *WriteLog) func()
 func Current() *WriteLog
 ```
 
-提交集合只看 `CommitSet()`（本次改动 + 取最新刷过的，去重保序），不看动作返回结果。`Presync` 必须提交，否则远端拉下来的新内容留在工作树里，下一条写命令会被写前 guard 拦死。失败收尾两套：`RollbackPresync`（按备份逆序恢复）、`DiscardCreated`（删本次新建）；`CommitStarted` 为真后不许再回滚。
+提交集合只看 `CommitSet()`（本次改动 + 取最新刷过的，去重保序），不看动作返回结果。`Presync` 必须提交，否则远端拉下来的新内容留在工作树里，下一条写命令会被写前 guard 拦死。失败收尾两套：`RollbackPresync`（按备份逆序恢复）、`DiscardCreated`（删本次新建），返回合并后的错误；`CommitStarted` 之后自动收尾不许再回滚。唯一例外是 `new` 确认提交失败且 HEAD 未前进时，外壳显式调用这两套并清暂存区后再回报「已回滚、可原样重跑」。
 
 ### 2.3 锁（`locks*.go`）
 
@@ -243,6 +243,9 @@ func IsReadOnly(command string) bool
 // gitops.go：全仓唯一跑 git 的地方
 func (g *GitRepo) IsGitRepo() bool
 func (g *GitRepo) Upstream() string
+func (g *GitRepo) Reachable() bool
+func (g *GitRepo) ProbeWritable() error
+func (g *GitRepo) Head() string
 func (g *GitRepo) CheckRepoState() error
 func (g *GitRepo) GuardBeforeWrite(scope actions.Scope) error
 func (g *GitRepo) SyncDown(scope actions.Scope) ([]SyncEntry, error)
@@ -269,7 +272,9 @@ func printHelp(command string)
 func (t *termState) readKey() key
 ```
 
-七步不可换序（`runner.go`）：绑记账本 → 取最新 → 自举 → 调动作 → 打印 → 提交 → 推送。取最新必须早于自举（旧索引会盖掉远端新登记）；`Push` 任何失败只提示不抛（提交已落下，抛业务错会让 runner 走失败收尾把已提交内容从工作树抹掉）；rebase 的 stage 语义与直觉相反（`:1` 共同祖先、`:2` 上游、`:3` 本机重放的提交，冲突标记左=远端、右=本机）；打印只在 `render.go`，`notices` 在 `Main` 的 `defer` 里统一 flush 一次。
+七步不可换序（`runner.go`）：绑记账本 → 取最新 → 自举 → 调动作 → 提交 → 推送 → 打印。取最新必须早于自举（旧索引会盖掉远端新登记）；写动作回执只在提交成功之后打印；`new` 提交失败且 HEAD 未前进时外壳先回滚本轮写入（字节还原 / 删新建 / 清暂存）再报可原样重跑，回滚失败或 HEAD 已变则保留残留并按 `--id` 收敛；`Push` 任何失败只提示不抛（提交已落下，抛业务错会让 runner 走失败收尾把已提交内容从工作树抹掉）；rebase 的 stage 语义与直觉相反（`:1` 共同祖先、`:2` 上游、`:3` 本机重放的提交，冲突标记左=远端、右=本机）；打印只在 `render.go`，`notices` 在 `Main` 的 `defer` 里统一 flush 一次。
+
+写前与提交护栏：读阶段 git 调用统一 `GIT_OPTIONAL_LOCKS=0` + `-c gc.auto=0`（`Reachable` 只读 `ls-remote`）；`ProbeWritable` 在写任何台账文件之前对 `<gitdir>/index.lock` 做一次 `O_CREATE|O_EXCL` 试建再删（已存在不删、直接报索引被锁；失败零残留退出）；`GuardBeforeWrite` / `SyncDown` 区分远程不可达与本地 `.git` 不可写（后者必须报错，不得降级离线）；`Commit` 提交前做引用一致性护栏：本次相对 HEAD 新增 / 改指向的任务行，其 `worklog` 必须已在 HEAD 跟踪或同一次提交，磁盘上漏在提交集合外的补进去，缺失文件或越界路径直接拒绝提交。
 
 终端交互：画布与输入框在 `term_canvas.go`（跨平台，自己记账光标行/列）；raw 模式在 `term_unix.go`（termios raw + ESC 序列）/ `term_windows.go`（控制台模式 + 扫描码）。收尾约定：确认 = 留下提示行当记录、抹掉空行与帮助行；取消 = 整块抹掉、光标回块顶，屏幕不留残迹。
 
@@ -341,3 +346,4 @@ func (t *termState) readKey() key
 - 2026-11-10 22:37:27：统一正文树说明列宽，源码路径补全为仓库内完整路径
 - 2026-11-25 23:14:33：delete 命令与动作接口统一为 --id 任务号，新增 DeleteById 分流
 - 2026-12-20：Params 补 ExplicitID / KeepIdentity 两字段，与 registry.go 结构体对齐
+- 2026-12-22：补写前预检 / 只读探测 / 提交引用一致性护栏 / `new` 提交失败回滚，失败回执移到提交之后

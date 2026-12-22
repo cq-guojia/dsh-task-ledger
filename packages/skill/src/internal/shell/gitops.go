@@ -3,6 +3,7 @@ package shell
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -53,9 +54,14 @@ func (r gitResult) detail() string {
 // （退出码 3），把「拉取失败、按本地最新写」这条既定降级路径整条跳过。触发场景是
 // 弱网 / 网络黑洞 / 代理挂住 —— 远端不立刻拒绝，fetch 一直挂到超时（2026-10-25 修）。
 func gitRun(args ...string) gitResult {
+	return gitRunEnv(os.Environ(), args...)
+}
+
+func gitRunEnv(env []string, args ...string) gitResult {
 	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Env = env
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
@@ -85,37 +91,107 @@ type GitRepo struct {
 	isRepoDone    bool
 	reachable     bool
 	reachableDone bool
+	reachableRes  gitResult
 }
 
-// Reachable 远端连不连得上：拿 fetch 当探测，结果按命令缓存 —— 守卫先跑过一次，
-// SyncDown 再读缓存，既少一次网络往返，也保证两者判断依据一致。
-func (g *GitRepo) Reachable() bool {
+// probeReachable 远端连不连得上：只读 ls-remote 探测，不写 FETCH_HEAD、不碰对象库。
+// 结果按命令缓存 —— 守卫先跑过一次，SyncDown 再读缓存，既少一次判断，也保证两者依据一致；
+// 真正的 fetch 交给写阶段的 SyncDown。
+func (g *GitRepo) probeReachable() (bool, gitResult) {
 	if !g.reachableDone {
-		g.reachable = g.run("fetch", "--quiet").Code == 0
+		res := g.read("ls-remote", "--quiet")
+		g.reachable = res.Code == 0
+		g.reachableRes = res
 		g.reachableDone = true
 	}
-	return g.reachable
+	return g.reachable, g.reachableRes
+}
+
+// Reachable 远端连不连得上（只读探测，不产生 git 写入）。
+func (g *GitRepo) Reachable() bool {
+	ok, _ := g.probeReachable()
+	return ok
 }
 
 func (g *GitRepo) run(args ...string) gitResult {
 	return gitRun(append([]string{"-C", g.Repo}, args...)...)
 }
 
+// read 只读 git 调用：GIT_OPTIONAL_LOCKS=0 不让 status/diff 刷索引，-c gc.auto=0 不触发自动 gc 写对象库。
+// 读阶段（写前 guard / 探测）一律走它，受限沙箱里不会因为无关写锁被拦住。
+func (g *GitRepo) read(args ...string) gitResult {
+	env := append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")
+	return gitRunEnv(env, append([]string{"-C", g.Repo, "-c", "gc.auto=0"}, args...)...)
+}
+
+// fetchQuiet 写阶段同步用的 fetch（更新远端跟踪分支，供 merge --ff-only / rebase 用）。
+func (g *GitRepo) fetchQuiet() gitResult {
+	return g.run("fetch", "--quiet")
+}
+
 // IsGitRepo 所在目录是不是一个 git 仓库（工作树内）。
 // 不是 ⇒ 同步整体跳过、台账照写（2026-10-24 用户拍板：没有 git 也必须能用）。
 func (g *GitRepo) IsGitRepo() bool {
 	if !g.isRepoDone {
-		res := g.run("rev-parse", "--is-inside-work-tree")
+		res := g.read("rev-parse", "--is-inside-work-tree")
 		g.isRepo = res.Code == 0 && strings.TrimSpace(res.Stdout) == "true"
 		g.isRepoDone = true
 	}
 	return g.isRepo
 }
 
+// ProbeWritable 写前提交能力预检：在整命令锁下试建再删自己的 <gitdir>/index.lock。
+//
+// 调用点在 runner 进入任何台账写入之前。受限沙箱 / 只读挂载 / 权限不足时这里直接失败，
+// 零文件写入、零残留 —— 不会先落一篇孤儿过程文档，再把「提交失败」丢给平台重试。
+// 已存在 index.lock（EEXIST）不是自己建的，绝不删，直接报索引被锁交人工。
+func (g *GitRepo) ProbeWritable() error {
+	if !g.IsGitRepo() {
+		return nil
+	}
+	res := g.read("rev-parse", "--git-path", "index.lock")
+	if res.Code != 0 || strings.TrimSpace(res.Stdout) == "" {
+		return nil
+	}
+	lockPath := strings.TrimSpace(res.Stdout)
+	if !filepath.IsAbs(lockPath) {
+		lockPath = filepath.Join(g.Repo, lockPath)
+	}
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return core.Failf("Git 索引被锁（%s 已存在），本次未写任何台账文件、未建任务。\n"+
+				"  处理：多半是上次 git 异常退出残留的锁（不是本次改动出错）。确认没有别的 git / 编辑器在操作这个仓库后，"+
+				"删掉这个文件再重跑；脚本不会替你删锁。", lockPath)
+		}
+		return core.Failf("本地 git 目录不可写，本次未写任何台账文件、未建任务：\n"+
+			"  试建 %s 失败：%v\n"+
+			"  处理：这通常是受限沙箱 / 只读挂载 / 权限问题（不是网络也不是台账冲突）；"+
+			"换到可写环境，或先解决 .git 目录写权限再重跑。", lockPath, err)
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(lockPath)
+		return core.Failf("写前预检清理 %s 失败：%v\n  处理：先手动删掉这个残留的 index.lock 再重跑。", lockPath, err)
+	}
+	if err := os.Remove(lockPath); err != nil && !os.IsNotExist(err) {
+		return core.Failf("写前预检清理 %s 失败：%v\n  处理：先手动删掉这个残留的 index.lock 再重跑。", lockPath, err)
+	}
+	return nil
+}
+
+// Head 当前 HEAD 提交号；还没有提交（unborn HEAD）或不是仓库返回空串。
+func (g *GitRepo) Head() string {
+	res := g.read("rev-parse", "--verify", "HEAD")
+	if res.Code != 0 {
+		return ""
+	}
+	return strings.TrimSpace(res.Stdout)
+}
+
 // Upstream 上游分支（@{u}）；没有就空串（此时同步整体静默跳过）。
 func (g *GitRepo) Upstream() string {
 	if !g.upstreamDone {
-		res := g.run("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")
+		res := g.read("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")
 		if res.Code == 0 {
 			g.upstream = strings.TrimSpace(res.Stdout)
 		}
@@ -126,7 +202,7 @@ func (g *GitRepo) Upstream() string {
 
 // state rebase / merge 中间态（返回说明文字），正常返回空串。
 func (g *GitRepo) state() string {
-	root := g.run("rev-parse", "--show-toplevel")
+	root := g.read("rev-parse", "--show-toplevel")
 	if root.Code != 0 {
 		return ""
 	}
@@ -155,9 +231,9 @@ func (g *GitRepo) unpushed(rels []string) []string {
 	return g.lines(append([]string{"log", upstream + "..HEAD", "--oneline", "--"}, rels...)...)
 }
 
-// lines 跑一条 git，按行取非空输出；失败当没有。
+// lines 跑一条只读 git，按行取非空输出；失败当没有。
 func (g *GitRepo) lines(args ...string) []string {
-	res := g.run(args...)
+	res := g.read(args...)
 	if res.Code != 0 {
 		return nil
 	}
@@ -200,7 +276,11 @@ func (g *GitRepo) GuardBeforeWrite(scope actions.Scope) error {
 	}
 	// 远端连不上（离线）⇒ 本次不会 checkout 远端版本，也就不存在「远端盖掉本地」；
 	// 这时再拦住并要求 git push，只会让人在恢复联网前一条都写不了。
-	if !g.Reachable() {
+	// 但本地 .git 不可写（受限沙箱 / 只读挂载）绝不能当离线放行：那是写不进去，不是连不上。
+	if ok, res := g.probeReachable(); !ok {
+		if localGitBlocked(res.detail()) {
+			return localGitBlockedFail(res.detail())
+		}
 		notices.Note("提示：远端连不上（离线），本次只写本地台账，未推送的提交会在联网后按冲突合并处理。")
 		return nil
 	}
@@ -236,9 +316,21 @@ func (g *GitRepo) SyncDown(scope actions.Scope) ([]SyncEntry, error) {
 		return nil, nil
 	}
 	rels := g.rels(scope)
-	if !g.Reachable() {
+	if ok, res := g.probeReachable(); !ok {
 		// 远端连不上（离线 / 没网）：不中止 —— 台账照样写，只是这次拿不到远端最新。
+		// 但本地 .git 不可写不是离线，必须在写任何台账文件前中止。
+		if localGitBlocked(res.detail()) {
+			return nil, localGitBlockedFail(res.detail())
+		}
 		// 提示必须给，否则用户以为同步过了（2026-10-21 红队结论）。
+		notices.Note("提示：写前拉取失败（远端连不上），本次按本地最新内容写；" +
+			"推送也可能失败，留意稍后的提示。")
+		return nil, nil
+	}
+	if fetch := g.fetchQuiet(); fetch.Code != 0 {
+		if localGitBlocked(fetch.detail()) {
+			return nil, localGitBlockedFail(fetch.detail())
+		}
 		notices.Note("提示：写前拉取失败（远端连不上），本次按本地最新内容写；" +
 			"推送也可能失败，留意稍后的提示。")
 		return nil, nil
@@ -272,7 +364,7 @@ func (g *GitRepo) SyncDown(scope actions.Scope) ([]SyncEntry, error) {
 	}
 	for _, path := range g.paths(scope) {
 		rel := relTo(g.Repo, path)
-		if exists := g.run("cat-file", "-e", upstream+":"+rel); exists.Code != 0 {
+		if exists := g.read("cat-file", "-e", upstream+":"+rel); exists.Code != 0 {
 			continue // 上游还没有这个文件：本地留着，不覆盖也不报错
 		}
 		// 本地在这一条路径上有「我的东西」⇒ 本次不取最新，保住本地内容：
@@ -304,7 +396,7 @@ func (g *GitRepo) SyncDown(scope actions.Scope) ([]SyncEntry, error) {
 
 // revCount 数提交个数；数不出来返回 -1（按"可能有"处理，宁可不动）。
 func (g *GitRepo) revCount(spec string) int {
-	res := g.run("rev-list", "--count", spec)
+	res := g.read("rev-list", "--count", spec)
 	n, err := strconv.Atoi(strings.TrimSpace(res.Stdout))
 	if err != nil {
 		return -1
@@ -313,8 +405,27 @@ func (g *GitRepo) revCount(spec string) int {
 }
 
 func (g *GitRepo) isDirty(rel string) bool {
-	res := g.run("status", "--porcelain", "--", rel)
+	res := g.read("status", "--porcelain", "--", rel)
 	return strings.TrimSpace(res.Stdout) != ""
+}
+
+// localGitBlocked 判断 git 失败是不是「本地 .git 写不进去」（受限沙箱 / 只读挂载 / 权限），
+// 与「远端连不上」严格区分：前者绝不能降级离线继续写台账，必须在写任何台账文件前中止。
+func localGitBlocked(detail string) bool {
+	return strings.Contains(detail, "Permission denied") ||
+		strings.Contains(detail, "Read-only file system") ||
+		strings.Contains(detail, "Operation not permitted") ||
+		strings.Contains(detail, "Unable to create")
+}
+
+func localGitBlockedFail(detail string) error {
+	hint := "先确认 .git 目录可写（或换到可写环境）再重跑"
+	if strings.Contains(detail, "index.lock") && strings.Contains(detail, "File exists") {
+		hint = "确认没有别的 git / 编辑器在操作这个仓库后，删掉仓库里的 .git/index.lock 再重跑"
+	}
+	return core.Failf("本地 git 目录不可写，本次未写任何台账文件、未建任务：\n"+
+		"  git 报错：%s\n"+
+		"  处理：%s；这是本地权限 / 受限环境问题，不是远端离线，也没有留在「已写未提交」。", detail, hint)
 }
 
 // stageFail 把写索引阶段（add / rm --cached / commit）的失败翻成两句：
@@ -328,17 +439,143 @@ func (g *GitRepo) isDirty(rel string) bool {
 // 确认没有别的进程（含其它机器经共享目录）正持有活锁，误删会损坏索引。
 func stageFail(op string, r gitResult) string {
 	detail := r.detail()
-	if strings.Contains(detail, "index.lock") &&
-		(strings.Contains(detail, "File exists") || strings.Contains(detail, "Unable to create")) {
+	if strings.Contains(detail, "index.lock") && strings.Contains(detail, "File exists") {
 		return fmt.Sprintf("Git 索引被锁，改动没丢、提交未完成\n"+
 			"  git 报错：%s\n"+
 			"  处理：多半是上次 git 异常退出残留的 .git/index.lock（不是本次改动出错）。"+
 			"确认没有别的 git / 编辑器在操作这个仓库后，删掉仓库里的 .git/index.lock，再重跑本任务即可；"+
 			"文件都在磁盘上，没有丢。", detail)
 	}
+	if localGitBlocked(detail) {
+		return fmt.Sprintf("本地 git 目录不可写，改动没丢、提交未完成\n"+
+			"  git 报错：%s\n"+
+			"  处理：这是权限 / 只读挂载 / 受限环境限制，不是钩子或冲突（如受限沙箱里 .git 不可写）。"+
+			"换到可写 .git 的环境，或先解决目录写权限再重跑；文件都在磁盘上，没有丢。", detail)
+	}
 	return fmt.Sprintf("git %s 失败，改动没丢、提交未完成\n"+
 		"  git 报错：%s\n"+
 		"  处理：按 git 报错处理（常见：钩子 / 权限 / 磁盘空间）后重跑；文件都在磁盘上，没有丢。", op, detail)
+}
+
+// isTaskStoreRel 是不是任务表文件（公共池或某人的分片），相对 repo 的路径。
+func isTaskStoreRel(rel string) bool {
+	rel = filepath.ToSlash(rel)
+	return rel == core.LedgerDir+"/"+core.PoolRel ||
+		strings.HasPrefix(rel, core.LedgerDir+"/"+core.OwnersDir+"/")
+}
+
+// taskWorklogs 从任务表 JSON 里抽出「任务号 → worklog（相对 ledger/）」。
+// 不是任务表形状（没有 tasks 对象）或 JSON 读不了 ⇒ 返回空表，不替业务判坏数据。
+func taskWorklogs(data []byte) map[string]string {
+	trimmed := bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
+	var doc map[string]any
+	if err := json.Unmarshal(trimmed, &doc); err != nil {
+		return nil
+	}
+	rows, ok := doc["tasks"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	out := map[string]string{}
+	for tid, row := range rows {
+		obj, ok := row.(map[string]any)
+		if !ok {
+			continue
+		}
+		if wl, ok := obj["worklog"].(string); ok && wl != "" {
+			out[tid] = wl
+		}
+	}
+	return out
+}
+
+// worklogRepoRel 把任务行里的 worklog（相对 ledger/）转成安全的相对 repo 路径。
+// 只接受落在 worklog/ 下的相对路径，拒绝绝对路径与 .. 穿越（脏数据不许借护栏碰仓库外文件）。
+func worklogRepoRel(worklog string) (string, bool) {
+	cleaned := filepath.ToSlash(filepath.Clean(filepath.FromSlash(worklog)))
+	if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") || strings.HasPrefix(cleaned, "/") {
+		return "", false
+	}
+	if !strings.HasPrefix(cleaned, core.WorklogDir+"/") {
+		return "", false
+	}
+	return filepath.ToSlash(core.ToRepoRel(cleaned)), true
+}
+
+// ensureWorklogRefs 提交前引用一致性护栏：本次相对 HEAD 新增 / 改了 worklog 指向的任务行，
+// 其过程文档必须已在 HEAD 跟踪或随本次一起提交，绝不提交「有任务行、没文档」的悬空引用。
+// 文档在磁盘上、漏在提交集合外 ⇒ 补进本次提交；连磁盘上都没有 ⇒ 拒绝提交交人工确认。
+func (g *GitRepo) ensureWorklogRefs(rels []string) ([]string, error) {
+	inSet := map[string]bool{}
+	for _, rel := range rels {
+		inSet[filepath.ToSlash(rel)] = true
+	}
+	var extra []string
+	for _, rel := range rels {
+		rel = filepath.ToSlash(rel)
+		if !isTaskStoreRel(rel) {
+			continue
+		}
+		diskPath := filepath.Join(g.Repo, filepath.FromSlash(rel))
+		raw, err := os.ReadFile(diskPath)
+		if err != nil {
+			continue // 没落盘（删除了该表）：没有新增引用可查
+		}
+		want := taskWorklogs(raw)
+		if len(want) == 0 {
+			continue
+		}
+		headLogs := map[string]string{}
+		if res := g.read("show", "HEAD:"+rel); res.Code == 0 {
+			headLogs = taskWorklogs([]byte(res.Stdout))
+		}
+		for tid, worklog := range want {
+			if prev, existed := headLogs[tid]; existed && prev == worklog {
+				continue // 这条引用在 HEAD 里已经存在，不是本次新增 / 改指向
+			}
+			wlRel, ok := worklogRepoRel(worklog)
+			if !ok {
+				return nil, core.Failf("提交被拦：任务 %s 的 worklog 指向不合法（%q），拒绝提交。\n"+
+					"  处理：先跑 validate 看台账是不是坏了，按提示用 git 恢复或人工修正后再重试。", tid, worklog)
+			}
+			if res := g.read("cat-file", "-e", "HEAD:"+wlRel); res.Code == 0 {
+				continue // 文档已在 HEAD 跟踪
+			}
+			if inSet[wlRel] {
+				if _, statErr := os.Stat(filepath.Join(g.Repo, filepath.FromSlash(wlRel))); statErr != nil {
+					return nil, core.Failf("提交被拦：任务 %s 引用了过程文档 %s，该文件在提交集合里却不存在磁盘上。\n"+
+						"  处理：先确认 / 恢复这篇过程文档再重跑；不要提交指向空链接的任务行。", tid, worklog)
+				}
+				continue
+			}
+			wlPath := filepath.Join(g.Repo, filepath.FromSlash(wlRel))
+			if _, statErr := os.Stat(wlPath); statErr != nil {
+				return nil, core.Failf("提交被拦：任务 %s 引用了过程文档 %s，但该文件既不在 HEAD 跟踪、也不在磁盘上。\n"+
+					"  处理：先确认 / 恢复这篇过程文档再重跑（别手工改台账 JSON）；确认不要才走 delete。", tid, worklog)
+			}
+			// 文档已落盘（上次残留的孤儿 / 没进提交集合）：补进本次提交，引用与文档同提交。
+			inSet[wlRel] = true
+			extra = append(extra, wlRel)
+		}
+	}
+	return append(append([]string{}, rels...), extra...), nil
+}
+
+// unstage 把本次可能暂存过的路径还原到 HEAD（新文件即移出索引）。
+// git reset 本身失败（如 .git 不可写）时回读 diff --cached：确认确实没有暂存残留才算成功。
+func (g *GitRepo) unstage(rels []string) error {
+	if len(rels) == 0 {
+		return nil
+	}
+	res := g.run(append([]string{"reset", "--quiet", "--"}, rels...)...)
+	if res.Code == 0 {
+		return nil
+	}
+	diff := g.read(append([]string{"diff", "--cached", "--name-only", "--"}, rels...)...)
+	if diff.Code == 0 && strings.TrimSpace(diff.Stdout) == "" {
+		return nil
+	}
+	return core.Failf("清理暂存区失败：%s", res.detail())
 }
 
 // Commit 只提交台账那几个文件（不带 pathspec 会把用户自己暂存的别的东西一起卷进来）。
@@ -349,6 +586,11 @@ func (g *GitRepo) Commit(files []string, message string) error {
 	}
 	if len(rels) == 0 {
 		return nil
+	}
+	var err error
+	rels, err = g.ensureWorklogRefs(rels)
+	if err != nil {
+		return err
 	}
 	// 被删掉的文件不能进 add 的 pathspec（git 会报 "did not match any files"）；
 	// 从未被跟踪又已经不在磁盘上的，更是无事可做。按「索引里有没有」分成三拨：
@@ -457,7 +699,7 @@ func (g *GitRepo) Push(maxAttempts int, deadline time.Time) {
 // --autostash：把工作树里用户未提交的改动临时收走，rebase 完自动放回 ——
 // 不这样做，只要仓库里有一处未提交改动，自动合并就永久失效。
 func (g *GitRepo) rebaseRetry() bool {
-	if fetch := g.run("fetch", "--quiet"); fetch.Code != 0 {
+	if fetch := g.fetchQuiet(); fetch.Code != 0 {
 		return false // 离线 / 凭据过期：不自动合并，由 Push 的提示说明
 	}
 	rebase := g.run("rebase", "--autostash", "@{upstream}")
@@ -568,7 +810,7 @@ func (g *GitRepo) abortRebase() {
 	if abort.Code != 0 {
 		// abort 也失败：仓库真的停在中间态，必须把真实状态原样交出去。
 		// 谎称「已回滚」最坏 —— 那时台账文件可能带着冲突标记，继续写会全盘读坏。
-		status := g.run("status", "--short", "--branch")
+		status := g.read("status", "--short", "--branch")
 		notices.Note("错误：自动 rebase 后回滚也失败了，仓库可能停在 rebase 中间态。" +
 			"在收拾干净之前不要再跑台账命令。\n" +
 			"  当前状态：" + strings.TrimSpace(status.Stdout) + "\n" +
@@ -599,7 +841,7 @@ func (g *GitRepo) foreignTitles() []string {
 
 // stage 取 rebase 冲突的三路内容（:1 base / :2 ours / :3 theirs）。
 func (g *GitRepo) stage(rel string, stage int) (string, bool) {
-	res := g.run("show", fmt.Sprintf(":%d:%s", stage, rel))
+	res := g.read("show", fmt.Sprintf(":%d:%s", stage, rel))
 	if res.Code != 0 {
 		return "", false
 	}
@@ -611,7 +853,7 @@ func (g *GitRepo) stage(rel string, stage int) (string, bool) {
 // 不加 -z 时拿到的路径带引号，git show :1:<path> 取不到内容、owns() 也判否，
 // 冲突接管会整个放弃（2026-10-23 场景测试抓到的真 bug）。
 func (g *GitRepo) conflicts() []string {
-	res := g.run("diff", "--name-only", "--diff-filter=U", "-z")
+	res := g.read("diff", "--name-only", "--diff-filter=U", "-z")
 	if res.Code != 0 {
 		return nil
 	}

@@ -59,7 +59,7 @@ packages/plugin/src/                                # 插件源码根
 物理落点：`scripts/progress`（POSIX shim：认平台 → 校验可执行位 → `exec`）→ `packages/skill/src/main.go`（只把参数与退出码转给 `shell.Main`）→ `src/internal/` 下四个子包 `core/`（纯换算）、`store/`（数据层）、`actions/`（业务层）、`shell/`（驱动），加三个旁路包 `notices`（只收不打印）、`env`（我是谁）、`jsonfmt`（`--json` 屏幕输出排版）。入口路径与产物目录 `scripts/bin/` 都不许改名（宿主与 `SKILL.md` 按它们调）。
 
 ```
-外壳  shell.Main / shell.Run / runCommand   解析参数 → 取最新 → 自举 → 调一个业务函数 → 打印 → 提交 → 推送
+外壳  shell.Main / shell.Run / runCommand   解析参数 → 取最新 → 自举 → 调一个业务函数 → 提交 → 推送 → 打印
   ↑
 业务层  每个动作一个函数（actions/）        由外壳包住调用；函数内只串数据层、定写序与幂等判据、返回 Result
   ↑
@@ -89,7 +89,9 @@ packages/plugin/src/                                # 插件源码根
 |---|---|
 | `store.WriteTextAtomic(…, track=false)` | 全仓只有三处：`store.Restore`（失败回滚）、`actions.InitIdentity`（写仓库外的身份文件）、`shell.ResolveLedgerConflict`（写合并结果，由 `git rebase --continue` 提交）。`SyncDown` 不在此列 —— 它不写盘，走 `git checkout <upstream> -- <rel>` 让 git 改工作树 |
 | `WriteLog.RecordPresync` | 取最新时刷过的文件反而必须随本次提交入库（自举要碰的文件也先 `Snapshot` 再记一次），否则远端内容留在工作树里，下次写被 guard 拦死 |
-| `WriteLog.RollbackPresync` / `DiscardCreated` | 失败收尾两套：前者恢复被覆盖内容，后者删本次新建的文件；`CommitStarted` 之后一律不做 |
+| `WriteLog.RollbackPresync` / `DiscardCreated` | 失败收尾两套：前者恢复被覆盖内容、后者删本次新建的文件；`CommitStarted` 之后自动收尾一律不做。唯一例外：`new` 确认提交失败且 HEAD 未前进时，外壳显式调用二者并清暂存区（`GitRepo.unstage`），再回报「已回滚、可原样重跑」；回滚失败或 HEAD 已变则保留残留、带回 `--id` 旧语义 |
+| `GitRepo.read` / `ProbeWritable` | 读阶段 git 调用统一 `GIT_OPTIONAL_LOCKS=0` + `-c gc.auto=0`（`Reachable` 走只读 `ls-remote`，不写 `.git`）；写命令进入写入前 `ProbeWritable` 在 `<gitdir>/index.lock` 上 `O_CREATE\|O_EXCL` 试建再删，失败零残留退出；本地 `.git` 不可写（权限 / 只读挂载 / 受限沙箱）在 `GuardBeforeWrite` / `SyncDown` 必须报错，不得降级离线继续写 |
+| `GitRepo.Commit` 引用一致性护栏 | 提交前校验本次相对 HEAD 新增 / 改指向的任务行，其 `worklog` 必须已在 HEAD 跟踪或随本次同提交：磁盘上漏在提交集合外的补进去；缺失文件、越界路径直接拒绝提交 |
 
 `store.WriteTextAtomic` 还负责拒绝写符号链接、继承原文件 mode（临时文件建出来是 0600）。
 
@@ -123,3 +125,4 @@ packages/plugin/src/                                # 插件源码根
 - 2026-11-08 23:04:19：目录结构统一为字符画树，逐行补说明
 - 2026-11-10 22:12:21：从根索引迁入文档写作约定，并按 1.2.0 统一树说明列口径
 - 2026-11-10 22:37:28：源码路径补全为仓库内完整路径
+- 2026-12-22：更新写动作打印顺序；补 `new` 提交失败回滚例外、只读探测 / 写前预检与提交引用一致性护栏

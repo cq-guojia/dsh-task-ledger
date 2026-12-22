@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 
 	"github.com/cq-guojia/dsh-task-ledger/skill/src/internal/actions"
 	"github.com/cq-guojia/dsh-task-ledger/skill/src/internal/core"
@@ -15,7 +16,7 @@ import (
 
 // 七步的执行顺序：唯一创建记账本、唯一决定退出码、唯一统一回滚的地方。
 //
-// 七步：绑记账本 → 取最新 → 自举 → 调动作 → 打印 → 提交 → 推送。
+// 七步：绑记账本 → 取最新 → 自举 → 调动作 → 提交 → 推送 → 打印。
 // （仓库定位在更前面，见 Main。）
 //
 // - already_done **不**跳过提交与推送（写没写只看记账本）。
@@ -109,6 +110,13 @@ func runCommand(command string, args *Args, log *store.WriteLog) (int, error) {
 		if err := g.CheckRepoState(); err != nil {
 			return 0, err
 		}
+		// 写前提交能力预检：受限沙箱 / 只读环境里 .git 不可写时，必须在任何台账文件落盘前
+		// 退出（零残留），而不是先把 worklog 写出来再在 commit 阶段失败、让平台重试裸跑 new。
+		if !spec.ReadOnly {
+			if err := g.ProbeWritable(); err != nil {
+				return 0, err
+			}
+		}
 	}
 
 	params, err := paramsOf(command, args, repo, me)
@@ -173,6 +181,12 @@ func runCommand(command string, args *Args, log *store.WriteLog) (int, error) {
 		}
 	}
 
+	// 本次写入前的 HEAD（取最新完成之后）：new 提交失败要确认 HEAD 没前进才敢回滚。
+	baseHead := ""
+	if syncing {
+		baseHead = g.Head()
+	}
+
 	// 自举会登记自己（改 owners.json、缺文件时建池与分片）。它碰过的文件按「命令前的字节」
 	// 记进记账本：成功时照常提交（登记必须进仓），失败时由 RollbackPresync 一起还回去 ——
 	// 否则一条失败的命令会把台账留在「已写未提交」，下一条写命令被写前 guard 拦死。
@@ -206,22 +220,62 @@ func runCommand(command string, args *Args, log *store.WriteLog) (int, error) {
 		return 0, err
 	}
 
-	if err := renderOf(spec, value, args, args.JSON); err != nil {
-		return 0, err
-	}
 	if err := finalize(command, args, log, messageOf(value)); err != nil {
 		if command == "new" {
-			// 文件已落盘但没进 git：回执必须给出任务号，否则调用方重试只能裸跑 new，
-			// 那会生成新号并把同一需求建成两条。
-			tid := ""
-			if res, ok := value.(*actions.Result); ok {
-				tid, _ = res.Payload["tid"].(string)
-			}
-			return 0, core.Failf("新建任务 %s 提交失败：重跑请带 --id %s 与原参数（含 --created），不要裸跑 new。\n%v", tid, tid, err)
+			return 0, newCommitFailure(g, log, value, syncing, baseHead, err)
 		}
 		return 0, err
 	}
+	if err := renderOf(spec, value, args, args.JSON); err != nil {
+		return 0, err
+	}
 	return ExitOK, nil
+}
+
+// newCommitFailure 处理 new 提交失败：
+//   - 确属本轮新建（非 AlreadyDone）、同步已开启、且 HEAD 未前进 ⇒ 把已落盘的文件按字节还原、
+//     删掉本轮新建的文件、清掉暂存区，再告诉调用方「已回滚、未生效、可原样重跑 new」；
+//   - AlreadyDone / --no-sync / HEAD 已变化 / 回滚本身失败 ⇒ 不谎报已回滚，退回旧语义
+//     （文件保留，回执带 --id 与原参数重跑，绝不裸跑 new）。
+func newCommitFailure(g *GitRepo, log *store.WriteLog, value any, syncing bool, baseHead string, cause error) error {
+	res, _ := value.(*actions.Result)
+	tid := ""
+	if res != nil {
+		tid, _ = res.Payload["tid"].(string)
+	}
+	old := core.Failf("新建任务 %s 提交失败：重跑请带 --id %s 与原参数（含 --created），不要裸跑 new。\n%v", tid, tid, cause)
+	if !syncing || res == nil || res.AlreadyDone {
+		return old
+	}
+	if g.Head() != baseHead {
+		return core.Failf("新建任务 %s 提交失败，且 HEAD 在提交期间已变化（可能是别的提交落地），不自动回滚：重跑请带 --id %s 与原参数（含 --created），不要裸跑 new。\n%v",
+			tid, tid, cause)
+	}
+	// 先取提交集合再回滚（RollbackPresync 会清空 Presync，晚取会漏掉取最新刷过的文件）。
+	commitSet := log.CommitSet()
+	var problems []string
+	if err := log.RollbackPresync(); err != nil {
+		problems = append(problems, "还原台账文件失败："+err.Error())
+	}
+	if err := log.DiscardCreated(); err != nil {
+		problems = append(problems, "删除新建文件失败："+err.Error())
+	}
+	rels := make([]string, 0, len(commitSet))
+	for _, path := range commitSet {
+		rel := filepath.ToSlash(relTo(g.Repo, path))
+		if rel == "" || strings.HasPrefix(rel, "../") || strings.HasPrefix(rel, "/") || rel == ".." {
+			continue
+		}
+		rels = append(rels, rel)
+	}
+	if err := g.unstage(rels); err != nil {
+		problems = append(problems, err.Error())
+	}
+	if len(problems) > 0 {
+		return core.Failf("新建任务 %s 提交失败，回滚也没做干净（%s）：重跑请带 --id %s 与原参数（含 --created），不要裸跑 new。\n%v",
+			tid, strings.Join(problems, "；"), tid, cause)
+	}
+	return core.Failf("新建任务 %s 提交失败，已回滚、本次未生效：可原样重跑 new（无需 --id）。\n%v", tid, cause)
 }
 
 // withAtom 拿锁 → 干活 → 放锁。失败也要放锁。

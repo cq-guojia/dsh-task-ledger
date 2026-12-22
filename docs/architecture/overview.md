@@ -34,8 +34,10 @@ client：侧栏条目 + 主面板（在办 / 历史 / 设置三段滑轨）
 外壳 `shell.Main`（解析参数 + 定位工作区 + 整命令同步锁）→ `shell.Run`（建记账本、挂中断处理）→ `shell.runCommand`，七步固定：
 
 ```
-绑记账本 → 取最新 → 自举 → 调业务函数 → 打印 → 提交 → 推送
+绑记账本 → 取最新 → 自举 → 调业务函数 → 提交 → 推送 → 打印
 ```
+
+写动作的成功回执在提交成功之后才打印。`new` 确认提交失败且 HEAD 未前进时，外壳回滚本轮写入（按字节还原、删除新建文件、清暂存区）再报「已回滚、本次未生效、可原样重跑」；回滚失败或 HEAD 已变化则保留残留、退回按 `--id` 收敛的旧语义。写前探测只读（`git ls-remote`），本地 `.git` 不可写（权限 / 只读挂载 / 受限沙箱）必须报错中止，不得降级离线继续写；进入写入前还会试建再删一次 `<gitdir>/index.lock` 预检提交能力。
 
 git 只在命令的前后两端，业务中间不碰 git。推送被拒会触发 `rebase --autostash`，冲突时脚本直接写盘合并结果；若这发生在业务函数中间，业务手里的改前快照会在下一次整份写回时抹掉别人刚合进来的内容，且这类写走 `track=false`，连「已改未提交」都不登记。
 
@@ -81,10 +83,10 @@ key 每个动作独立：结案两种模式共用 `close:<任务号>`（同一�
 1. **台账写路径只经脚本**：写台账只经 `packages/skill/scripts/progress`（Go 二进制），插件与 host 都不手改台账 JSON / history / worklog。「host 直写」= host 代跑同一个脚本。
 2. **提交只在脚本外壳，业务中间零 git**：取最新 / 提交 / 推送三件事只许放在外壳，不许下放到业务层。
 3. **两级锁不混用**：整条命令级 `store.SyncLock`（锁文件放 git 公共目录，非 git 仓库落系统临时目录按路径哈希；100ms 轮询、最多等 120 秒）；单文件级 `store.ProgressLock`（阻塞无超时、不重入，按绝对路径哈希在系统临时目录开 `<hash>.lock`；linux/darwin 走 flock、Windows 走 LockFileEx，其余平台只为能编译、不加锁）。只有只读命令不拿整命令级锁；`--no-sync` 的写命令照拿。
-4. **失败收尾只有两套**：`RollbackPresync()` 恢复「写前取最新」覆盖掉的内容，`DiscardCreated()` 删本次新建的文件，成功路径统一 `Clear()`；`CommitStarted` 之后一律不回滚。业务动作自己写坏了走 `store.Snapshot` / `store.Restore`，只还原本次动作碰过的文件，不是 journal。
+4. **失败收尾只有两套**：`RollbackPresync()` 恢复「写前取最新」覆盖掉的内容，`DiscardCreated()` 删本次新建的文件，成功路径统一 `Clear()`；`CommitStarted` 之后自动收尾一律不回滚。唯一例外是 `new` 确认提交失败且 HEAD 未前进时，由外壳显式调用这两套并清暂存区后再回报「已回滚、可原样重跑」。业务动作自己写坏了走 `store.Snapshot` / `store.Restore`，只还原本次动作碰过的文件，不是 journal。
 5. **唯一一个不回滚的失败分支**：下游读走人（broken pipe）。`shell.IgnoreSIGPIPE()` 让写 stdout 失败变成错误返回，进程继续走完暂存与提交；本次已写过文件就必须提交，否则台账停在「已写未提交」，下一条写命令会被写前 guard 拦死。
-6. **原子性 = 单文件原子写 + 固定写序 + 重跑幂等**，不引入 journal / recover。单文件写走全仓唯一出口 `store.WriteTextAtomic`：临时文件 → write → fsync(file) → chmod → rename → fsync(父目录)。多文件先写目标、后删源，删永远是最后一步。
-7. **写前 guard 硬拦的是「远端会盖掉已提交内容」**：有未推送的台账提交 / 处于 rebase 中间态 ⇒ 中止并说明怎么处理；未提交改动与未入库同名文件不再拦，由 `SyncDown` 逐文件跳过取最新。detached HEAD 或无上游时只做本地提交并在 stderr 提示。**SyncDown 不使用 stash**：脏台账与手写 worklog 一律留在原地，远端差异留到推送阶段 rebase 时按语义合；worklog 的表头按 key 在固定位置合、正文按行合，同处被两边改过才留冲突标记交人工。
+6. **原子性 = 单文件原子写 + 固定写序 + 重跑幂等**，不引入 journal / recover。单文件写走全仓唯一出口 `store.WriteTextAtomic`：临时文件 → write → fsync(file) → chmod → rename → fsync(父目录)。多文件先写目标、后删源，删永远是最后一步。提交前还校验本次相对 HEAD 新增 / 改指向的任务行，其 `worklog` 必须已在 HEAD 跟踪或随同一次提交，防止任务行进提交而过程文档漏在外（缺失或越界路径直接拒绝提交，磁盘上漏掉的补进提交）。
+7. **写前 guard 硬拦的是「远端会盖掉已提交内容」**：有未推送的台账提交 / 处于 rebase 中间态 ⇒ 中止并说明怎么处理；未提交改动与未入库同名文件不再拦，由 `SyncDown` 逐文件跳过取最新。detached HEAD 或无上游时只做本地提交并在 stderr 提示。**SyncDown 不使用 stash**：脏台账与手写 worklog 一律留在原地，远端差异留到推送阶段 rebase 时按语义合；worklog 的表头按 key 在固定位置合、正文按行合，同处被两边改过才留冲突标记交人工。写前探测只读（`ls-remote`），本地 `.git` 不可写必须报错中止，不能当离线降级继续写。
 8. **开关只有两组**：动作是否只读由 `packages/skill/src/internal/actions/registry.go` 的 `ActionSpec.ReadOnly` 决定；`--no-sync` / `TASK_LEDGER_NO_SYNC` 只控制不碰 git。
 9. **skill 内容单一真源**：内嵌副本是入库产物，改完源重跑 `npm run build` 再提交即可保持一致。
 10. **宿主接口一律查已核实事实**：见 [dependencies/](../dependencies/)，不得凭方法名猜签名。
@@ -114,3 +116,4 @@ key 每个动作独立：结案两种模式共用 `close:<任务号>`（同一�
 - 2026-11-25 23:14:33：历史行删除统一按任务号定位，去掉行号与指纹
 - 2026-11-25 23:49:25：认领纳入统一写命令执行体，删除旧的 NDJSON 同步链路
 - 2026-12-08 22:02:18：补模型路由单一收口不变量：reasoningEffort 必须随 provider/model 透传
+- 2026-12-22：写动作回执移到提交成功之后；补 `new` 提交失败回滚例外、写前只读探测与提交能力预检、提交引用一致性护栏

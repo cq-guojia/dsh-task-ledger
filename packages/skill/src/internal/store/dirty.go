@@ -1,6 +1,9 @@
 package store
 
-import "sync"
+import (
+	"errors"
+	"sync"
+)
 
 // 记账本：这一轮到底动了哪些文件。**提交集合只看它**，不看 Result.Changed。
 
@@ -70,31 +73,35 @@ func (w *WriteLog) HasWrites() bool {
 	return len(w.Changed) > 0 || len(w.Presync) > 0
 }
 
-// RollbackPresync 按备份把被覆盖的内容恢复回去。
-func (w *WriteLog) RollbackPresync() []string {
+// RollbackPresync 按备份把被覆盖的内容恢复回去。全部都会尝试，返回首个错误的合并。
+func (w *WriteLog) RollbackPresync() error {
 	w.mu.Lock()
 	records := w.Presync
 	w.Presync = nil
 	w.mu.Unlock()
-	var done []string
+	var errs []error
 	for i := len(records) - 1; i >= 0; i-- {
 		rec := records[i]
-		_ = Restore(rec.Path, rec.Before, rec.Had)
-		done = append(done, rec.Path)
+		if err := Restore(rec.Path, rec.Before, rec.Had); err != nil {
+			errs = append(errs, err)
+		}
 	}
-	return done
+	return errors.Join(errs...)
 }
 
-// DiscardCreated 删掉本次新建的文件（失败收尾用）。
-func (w *WriteLog) DiscardCreated() []string {
+// DiscardCreated 删掉本次新建的文件（失败收尾用）。全部都会尝试，返回首个错误的合并。
+func (w *WriteLog) DiscardCreated() error {
 	w.mu.Lock()
 	created := w.Created
 	w.Created = nil
 	w.mu.Unlock()
+	var errs []error
 	for _, p := range created {
-		_ = RemoveIfExists(p)
+		if err := RemoveIfExists(p); err != nil {
+			errs = append(errs, err)
+		}
 	}
-	return created
+	return errors.Join(errs...)
 }
 
 // Clear 成功路径收尾：全部清零。

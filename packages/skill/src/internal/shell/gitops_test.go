@@ -167,3 +167,161 @@ func TestStageFailLockGivesManualStep(t *testing.T) {
 		}
 	}
 }
+
+// 权限拒绝 / 只读挂载是「本地 .git 不可写」，不能误报成残留锁，也不能退化成通用英文报错。
+func TestStageFailPermissionGivesHumanFirstLine(t *testing.T) {
+	cases := []struct {
+		name   string
+		detail string
+	}{
+		{"权限拒绝", "fatal: Unable to create '/x/.git/index.lock': Permission denied"},
+		{"UnableToCreate非FileExists", "fatal: Unable to create '/x/.git/objects/maintenance.lock': Invalid argument"},
+		{"只读挂载", "fatal: cannot open '.git/FETCH_HEAD': Read-only file system"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			msg := stageFail("commit", gitResult{Code: 1, Stderr: c.detail})
+			lines := strings.SplitN(msg, "\n", 2)
+			if len(lines) != 2 {
+				t.Fatalf("失败文案需要「首行人话 + 后续原话」两段，得到：\n%s", msg)
+			}
+			first := lines[0]
+			if !strings.Contains(first, "不可写") {
+				t.Errorf("第一行 %q 应说清是本地目录不可写", first)
+			}
+			if strings.Contains(first, "fatal") || strings.Contains(first, "Git 索引被锁") {
+				t.Errorf("第一行 %q 不该出现 git 原文或被误报成残留锁", first)
+			}
+			if !strings.Contains(lines[1], c.detail) {
+				t.Errorf("后续行应保留 git 原话 %q，得到：\n%s", c.detail, lines[1])
+			}
+		})
+	}
+}
+
+func TestLocalGitBlocked(t *testing.T) {
+	cases := []struct {
+		detail string
+		want   bool
+	}{
+		{"fatal: cannot open '.git/FETCH_HEAD': Permission denied", true},
+		{"fatal: Unable to create '/x/.git/objects/maintenance.lock': Read-only file system", true},
+		{"fatal: Unable to create '/x/.git/index.lock': File exists.", true},
+		{"fatal: unable to access 'https://x': Could not resolve host", false},
+		{"fatal: '/tmp/remote.git' does not appear to be a git repository", false},
+	}
+	for _, c := range cases {
+		if got := localGitBlocked(c.detail); got != c.want {
+			t.Errorf("localGitBlocked(%q) = %v，期望 %v", c.detail, got, c.want)
+		}
+	}
+}
+
+// 写前预检：已有 index.lock 不删、报索引被锁；成功路径试建的锁必须删掉。
+func TestProbeWritableRejectsResidualLockAndCleansItsOwn(t *testing.T) {
+	dir := t.TempDir()
+	g := &GitRepo{Repo: dir}
+	if init := g.run("init", "-q"); init.Code != 0 {
+		t.Skip("本机没有 git，跳过")
+	}
+	lock := filepath.Join(dir, ".git", "index.lock")
+	if err := os.WriteFile(lock, []byte("someone else\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := g.ProbeWritable()
+	if err == nil || !strings.Contains(err.Error(), "Git 索引被锁") {
+		t.Fatalf("已有 index.lock 应报索引被锁：%v", err)
+	}
+	if data, readErr := os.ReadFile(lock); readErr != nil || string(data) != "someone else\n" {
+		t.Fatalf("预检不能删别人留下的锁：%q err=%v", data, readErr)
+	}
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.ProbeWritable(); err != nil {
+		t.Fatalf("可写仓预检应通过：%v", err)
+	}
+	if _, err := os.Stat(lock); !os.IsNotExist(err) {
+		t.Fatalf("预检应删掉自己试建的 index.lock：%v", err)
+	}
+}
+
+func commitTestRepo(t *testing.T) (string, *GitRepo) {
+	t.Helper()
+	dir := t.TempDir()
+	g := &GitRepo{Repo: dir}
+	if init := g.run("init", "-q"); init.Code != 0 {
+		t.Skip("本机没有 git，跳过")
+	}
+	g.run("config", "user.email", "test@example.com")
+	g.run("config", "user.name", "test")
+	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("keep\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Commit([]string{filepath.Join(dir, "README.md")}, "chore: init"); err != nil {
+		t.Fatalf("初始提交失败：%v", err)
+	}
+	return dir, g
+}
+
+// 提交前引用一致性护栏：任务行新增引用但过程文档漏在提交集合外 ⇒ 自动补进同一次提交。
+func TestCommitAddsMissingWorklogForNewTaskRow(t *testing.T) {
+	dir, g := commitTestRepo(t)
+	worklogRel := "worklog/202612/22-0626-f5fb-任务.md"
+	worklogPath := filepath.Join(dir, "ledger", filepath.FromSlash(worklogRel))
+	if err := os.MkdirAll(filepath.Dir(worklogPath), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(worklogPath, []byte("# doc\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	poolPath := filepath.Join(dir, "ledger", "pool.json")
+	pool := `{"version":"1","tasks":{"20261222-0626-f5fb-任务":{"worklog":"` + worklogRel + `"}}}`
+	if err := os.WriteFile(poolPath, []byte(pool), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Commit([]string{poolPath}, "chore: new"); err != nil {
+		t.Fatalf("提交应自动补上任务行引用的过程文档：%v", err)
+	}
+	out := g.run("show", "--name-status", "--format=", "HEAD").Stdout
+	if !strings.Contains(out, "A\tledger/pool.json") || !strings.Contains(out, "ledger/worklog/202612/22-0626-f5fb-") {
+		t.Errorf("任务行与它引用的过程文档应在同一次提交里：\n%s", out)
+	}
+}
+
+// 引用的过程文档既不在 HEAD 也不在磁盘 ⇒ 拒绝提交，绝不留下悬空引用。
+func TestCommitRejectsDanglingWorklogRef(t *testing.T) {
+	dir, g := commitTestRepo(t)
+	before := g.run("rev-parse", "HEAD").Stdout
+	poolPath := filepath.Join(dir, "ledger", "pool.json")
+	pool := `{"version":"1","tasks":{"20261222-0626-f5fb-任务":{"worklog":"worklog/202612/22-0626-f5fb-任务.md"}}}`
+	if err := os.MkdirAll(filepath.Dir(poolPath), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(poolPath, []byte(pool), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := g.Commit([]string{poolPath}, "chore: new")
+	if err == nil || !strings.Contains(err.Error(), "提交被拦") {
+		t.Fatalf("悬空引用应拒绝提交：%v", err)
+	}
+	if after := g.run("rev-parse", "HEAD").Stdout; after != before {
+		t.Fatalf("被拦下后 HEAD 不该前进：before=%q after=%q", before, after)
+	}
+}
+
+// worklog 指向越界路径（脏数据）必须拒绝，不能借护栏把仓库外文件卷进提交。
+func TestCommitRejectsWorklogPathEscape(t *testing.T) {
+	dir, g := commitTestRepo(t)
+	poolPath := filepath.Join(dir, "ledger", "pool.json")
+	pool := `{"version":"1","tasks":{"20261222-0626-f5fb-任务":{"worklog":"../../outside.md"}}}`
+	if err := os.MkdirAll(filepath.Dir(poolPath), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(poolPath, []byte(pool), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Commit([]string{poolPath}, "chore: new"); err == nil || !strings.Contains(err.Error(), "指向不合法") {
+		t.Fatalf("越界 worklog 路径应拒绝提交：%v", err)
+	}
+}
