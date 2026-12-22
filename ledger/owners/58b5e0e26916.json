@@ -1,7 +1,7 @@
 {
   "identity": {"uuid": "8d557c6d-7c93-43ac-8c73-5d623e82e1c6"},
   "tasks": {
-    "20261222-0746-cae5-加固-new-对平台重试的幂等防重复": {"category": "缺陷修复", "created": "2026-12-22 07:46:22", "creator": "8d557c6d-7c93-43ac-8c73-5d623e82e1c6", "creator_name": "GuoJia-Agent", "finished": null, "owner": "8d557c6d-7c93-43ac-8c73-5d623e82e1c6", "owner_name": "GuoJia-Agent", "started": "2026-12-22 07:46:22", "status": "doing", "tags": ["幂等", "重试", "重复任务", "new", "加固"], "title": "加固 new 对平台重试的幂等防重复", "updated": "2026-12-22 07:46:22", "worklog": "worklog/202612/22-0746-cae5-加固-new-对平台重试的幂等防重复.md"}
+    "20261222-0746-cae5-加固-new-对平台重试的幂等防重复": {"category": "缺陷修复", "created": "2026-12-22 07:46:22", "creator": "8d557c6d-7c93-43ac-8c73-5d623e82e1c6", "creator_name": "GuoJia-Agent", "finished": null, "owner": "8d557c6d-7c93-43ac-8c73-5d623e82e1c6", "owner_name": "GuoJia-Agent", "started": "2026-12-22 07:46:22", "status": "doing", "tags": ["幂等", "重试", "重复任务", "new", "加固"], "title": "加固 new 对平台重试的幂等防重复", "updated": "2026-12-22 07:47:38", "worklog": "worklog/202612/22-0746-cae5-加固-new-对平台重试的幂等防重复.md"}
   },
   "version": "20261022000000"
 }
