@@ -1,11 +1,23 @@
 # 依赖安装产物（pnpm workspace）
 node_modules/
 
-# IDE 本地状态（不入仓、不删）
+# AI 编码工具 / 编辑器本地配置
+.agents/
 .codebuddy/
-
-# dsh 本地缓存 / 安装产物（不入仓）
-.dsh/
+.workbuddy/
+.trae/
+.cursor/
+.claude/
+.qoder/
+.windsurf/
+.codeium/
+.comate/
+.lingma/
+.continue/
+.zed/
+.idea/
+.aider*
+.vscode/
 
 # 构建产物中不入仓的（dist/ 与 packages/plugin/skill/ 按 DSH 规则必须入仓，不忽略）
 *.log
